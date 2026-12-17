@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sky" x2=".46" y2="1">
+      <stop stop-color="#387f98"/>
+      <stop offset="1" stop-color="#123853"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#ffe3a0"/>
+      <stop offset="1" stop-color="#ffad59"/>
+    </linearGradient>
+    <linearGradient id="leaf" x2="1" y2="1">
+      <stop stop-color="#effffc"/>
+      <stop offset="1" stop-color="#84ced5"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#sky)"/>
+  <circle cx="512" cy="292" r="126" fill="url(#sun)"/>
+  <path fill="#70b7c4" d="M143 404q0-23 23-17l26 7v264q0 26 27 30 153 21 253 114-131-66-302-69-27 0-27-27Z"/>
+  <path fill="#70b7c4" d="M881 404q0-23-23-17l-26 7v264q0 26-27 30-153 21-253 114 131-66 302-69 27 0 27-27Z"/>
+  <path fill="#fffaf0" d="M230 340q0-24 24-17 134 35 239 187v262q-90-94-242-119-21-3-21-24Z"/>
+  <path fill="url(#leaf)" d="M794 340q0-24-24-17-134 35-239 187v262q90-94 242-119 21-3 21-24Z"/>
+</svg>

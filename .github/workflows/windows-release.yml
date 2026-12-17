@@ -1,0 +1,114 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 从 main 发布当前版本到 GitHub Releases（不勾选则只打包）
+        required: true
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check release version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version" }
+          $cargo = (cargo metadata --manifest-path src-tauri/Cargo.toml --no-deps --format-version 1 | ConvertFrom-Json).packages
+          if ($cargo[0].version -ne $version) { throw "Cargo and Tauri versions differ" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Expected tag v$version"
+          }
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.3
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Type check
+        run: pnpm exec tsc --noEmit
+      - name: Frontend tests
+        run: pnpm exec vitest run --maxWorkers=2
+      - name: Build Windows x64 installer
+        shell: pwsh
+        run: .\node_modules\.bin\tauri.cmd build --bundles nsis -- --locked
+      - name: Rust tests
+        run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Prepare installer and checksum
+        shell: pwsh
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $installers = @(Get-ChildItem src-tauri/target/release/bundle/nsis -File -Filter '*_x64-setup.exe')
+          if ($installers.Count -ne 1) { throw "Expected exactly one x64 installer" }
+          New-Item -ItemType Directory -Path artifacts | Out-Null
+          $name = "Zhiyue-${TAG}-windows-x64-setup.exe"
+          Copy-Item -LiteralPath $installers[0].FullName -Destination "artifacts/$name"
+          $hash = (Get-FileHash "artifacts/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content artifacts/SHA256SUMS.txt -Encoding ascii
+          "SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name == 'push' || (inputs.publish && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: artifacts
+
+      - name: Verify and publish release
+        working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          fi
+          gh release create "$TAG" --verify-tag --title "知阅 $TAG" \
+            --notes "Windows x64 安装包。下载下方的 .exe 安装，SHA256SUMS.txt 可用于核对文件。此版本未进行代码签名。" \
+            --generate-notes "Zhiyue-${TAG}-windows-x64-setup.exe" SHA256SUMS.txt

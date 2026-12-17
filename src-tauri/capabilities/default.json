@@ -1,0 +1,102 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口权限：SQLite 读写 + 应用数据目录下的书籍/封面文件读写",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-fullscreen",
+    "sql:default",
+    "sql:allow-execute",
+    "fs:default",
+    "fs:allow-appdata-read-recursive",
+    "fs:allow-appdata-write-recursive",
+    "fs:allow-appdata-meta-recursive",
+    {
+      "identifier": "http:default",
+      "allow": [
+        {
+          "url": "https://api.moonshot.cn/*"
+        },
+        {
+          "url": "https://*.moonshot.cn/*"
+        },
+        {
+          "url": "https://api.moonshot.ai/*"
+        },
+        {
+          "url": "https://*.moonshot.ai/*"
+        },
+        {
+          "url": "https://api.kimi.com/*"
+        },
+        {
+          "url": "https://*.kimi.com/*"
+        },
+        {
+          "url": "https://api.minimaxi.com/*"
+        },
+        {
+          "url": "https://*.minimaxi.com/*"
+        },
+        {
+          "url": "https://api.minimax.io/*"
+        },
+        {
+          "url": "https://*.minimax.io/*"
+        },
+        {
+          "url": "https://api.minimax.chat/*"
+        },
+        {
+          "url": "https://*.minimax.chat/*"
+        },
+        {
+          "url": "https://apihub.agnes-ai.com/*"
+        },
+        {
+          "url": "https://*.agnes-ai.com/*"
+        },
+        {
+          "url": "https://api.siliconflow.cn/*"
+        },
+        {
+          "url": "https://*.siliconflow.cn/*"
+        },
+        {
+          "url": "https://dashscope.aliyuncs.com/*"
+        },
+        {
+          "url": "https://*.aliyuncs.com/*"
+        },
+        {
+          "url": "https://www.googleapis.com/drive/v3/drives"
+        },
+        {
+          "url": "https://www.googleapis.com/drive/v3/files"
+        },
+        {
+          "url": "https://www.googleapis.com/drive/v3/files/*"
+        },
+        {
+          "url": "https://lh3.googleusercontent.com/*"
+        },
+        {
+          "url": "https://api.github.com/*"
+        },
+        {
+          "url": "https://*.github.com/*"
+        },
+        {
+          "url": "https://codeload.github.com/*"
+        },
+        {
+          "url": "https://*.githubusercontent.com/*"
+        }
+      ]
+    },
+    "fs:allow-download-write-recursive"
+  ]
+}

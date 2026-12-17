@@ -1,0 +1,13 @@
+{
+  "title": "知阅",
+  "language": "zh-CN",
+  "icons": { "icon": "/app-icon.svg" },
+  "description": "This personal reading tool supports EPUB, PDF, and TXT formats, offering seamless import, customizable reading experiences, and AI-assisted insights for enhanced comprehension.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
