@@ -8,6 +8,10 @@ on:
         required: true
         type: boolean
         default: false
+      existing_tag:
+        description: 可选，重新构建已有标签（如 v0.1.0），用于补发未完成的版本
+        required: false
+        type: string
   push:
     tags: ['v*']
 
@@ -24,14 +28,18 @@ jobs:
     timeout-minutes: 60
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.existing_tag && format('refs/tags/{0}', inputs.existing_tag) || github.sha }}
 
       - name: Check release version
         id: version
         shell: pwsh
+        env:
+          EXISTING_TAG: ${{ inputs.existing_tag }}
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version" }
@@ -40,6 +48,10 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
             throw "Expected tag v$version"
           }
+          if ($env:EXISTING_TAG -and $env:EXISTING_TAG -cne "v$version") {
+            throw "Expected tag v$version"
+          }
+          "commit=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
           "tag=v$version" >> $env:GITHUB_OUTPUT
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -71,7 +83,8 @@ jobs:
           $installers = @(Get-ChildItem src-tauri/target/release/bundle/nsis -File -Filter '*_x64-setup.exe')
           if ($installers.Count -ne 1) { throw "Expected exactly one x64 installer" }
           New-Item -ItemType Directory -Path artifacts | Out-Null
-          $name = "Zhiyue-${TAG}-windows-x64-setup.exe"
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Missing or invalid release tag" }
+          $name = "Zhiyue-$env:TAG-windows-x64-setup.exe"
           Copy-Item -LiteralPath $installers[0].FullName -Destination "artifacts/$name"
           $hash = (Get-FileHash "artifacts/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name" | Set-Content artifacts/SHA256SUMS.txt -Encoding ascii
@@ -103,12 +116,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
+          EXISTING_TAG: ${{ inputs.existing_tag }}
         run: |
           set -euo pipefail
-          sha256sum --check SHA256SUMS.txt
-          if [[ "$GITHUB_REF_TYPE" == branch ]]; then
-            gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          installer="Zhiyue-${TAG}-windows-x64-setup.exe"
+          test -s "$installer"
+          sha256sum "$installer" | diff - <(tr -d '\r' < SHA256SUMS.txt)
+          if [[ "$GITHUB_REF_TYPE" == branch && -z "$EXISTING_TAG" ]]; then
+            test "$BUILT_COMMIT" = "$GITHUB_SHA"
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$BUILT_COMMIT"
           fi
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$BUILT_COMMIT"
           gh release create "$TAG" --verify-tag --title "知阅 $TAG" \
             --notes "Windows x64 安装包。下载下方的 .exe 安装，SHA256SUMS.txt 可用于核对文件。此版本未进行代码签名。" \
-            --generate-notes "Zhiyue-${TAG}-windows-x64-setup.exe" SHA256SUMS.txt
+            --generate-notes "$installer" SHA256SUMS.txt

@@ -59,5 +59,6 @@ cargo test --release --locked --manifest-path src-tauri/Cargo.toml --lib
 - **只打包**。保留默认选项。运行成功后，从任务页面的 Artifacts 下载 `windows-x64`，内含安装包和校验文件，保留 14 天。
 - **正式发布**。勾选 `publish`。检查和构建通过后，工作流为该提交创建版本标签，并将安装包和校验文件上传至 GitHub Releases。
 - **标签发布**。也可以直接推送形如 `v0.1.1` 的版本标签，触发同一流程。每个版本只选择一种发布方式。
+- **补发已有标签**。如果标签已经创建但尚未生成 Release，可从 `main` 手动运行，填写 `existing_tag` 并勾选 `publish`。工作流将从该标签检出源码并校验提交号，不移动标签。
 
 发布新版本前，同步修改 `src-tauri/tauri.conf.json` 和 `src-tauri/Cargo.toml` 的版本号，再运行 `cargo check --manifest-path src-tauri/Cargo.toml` 更新 `Cargo.lock`，将三者一起提交。标签应为 `v` 加版本号。已发布的版本不会被工作流覆盖。
