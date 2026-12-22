@@ -130,7 +130,7 @@ export default function App() {
       ) : books.length === 0 && (loading || error) ? (
         <LoadingState shelf label="正在加载书架…" error={error ? `书架加载失败：${error}` : null} onRetry={error ? () => void refresh() : undefined} />
       ) : (
-        <div className="h-full overflow-y-auto">
+        <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto" aria-label="书架内容">
           <Bookshelf
             books={books}
             importing={importing}

@@ -8,6 +8,8 @@
 
 在 GitHub Releases 的 Assets 中下载 `Zhiyue-v版本号-windows-x64-setup.exe`，双击安装。当前提供 Windows x64 版本，安装包未签名。缺少 WebView2 的电脑首次安装时需要联网下载运行时。
 
+在书架右上角选择 **更多 → 检查更新**，可查看当前版本、最新正式版本和更新说明。有新版时，点击 **前往下载新版** 打开官方发布页，下载 Windows 安装包，关闭知阅后运行安装包更新。检查失败或超时可重试。
+
 如需验证下载，使用 PowerShell 计算安装包的 SHA-256，并与同一版本的 `SHA256SUMS.txt` 比较。
 
 ```powershell

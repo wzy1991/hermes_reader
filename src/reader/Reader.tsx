@@ -483,7 +483,7 @@ export default function Reader({ book, jumpTo, initialAiTab, onBack, onOpenBook 
   // 左键在阅读器任意位置按下（菜单内部已阻止冒泡）即收起菜单与选区；右键保留选区，供右键菜单使用
   return (
     <div
-      className="relative flex h-full flex-col"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       data-reader-theme={prefs.theme}
       onMouseDown={(e) => (e.button === 0 ? dismissSelection() : menu && setMenu(null))}
     >

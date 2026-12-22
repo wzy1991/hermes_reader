@@ -3,6 +3,7 @@
 //! 迁移 SQL 与前端浏览器预览共用同一份文件（migrations/*.sql），保证两端表结构一致。
 
 mod drive_login;
+mod updates;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
 
@@ -90,6 +91,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(drive_login::PendingLogin::default())
         .invoke_handler(tauri::generate_handler![
+            updates::open_release_page,
             drive_login::drive_configured,
             drive_login::login_to_drive,
             drive_login::cancel_drive_login,

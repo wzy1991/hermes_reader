@@ -29,6 +29,7 @@ const BackupDialog = lazy(() => import("@/backup/BackupDialog"))
 const ReadingStatsDialog = lazy(() => import("./ReadingStatsDialog"))
 const DriveDialog = lazy(() => import("./DriveDialog"))
 const GithubImportDialog = lazy(() => import("./GithubImportDialog"))
+const UpdateDialog = lazy(() => import("./UpdateDialog"))
 
 interface Props {
   books: BookRow[]
@@ -98,12 +99,14 @@ function ShelfMenu({
   onAi,
   onStats,
   onPalette,
+  onUpdate,
 }: {
   onDrive: () => void
   onBackup: () => void
   onAi: () => void
   onStats: () => void
   onPalette: () => void
+  onUpdate: () => void
 }) {
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
@@ -145,6 +148,7 @@ function ShelfMenu({
           {item("阅读时长与记录", "", onStats)}
           {item("备份与恢复", "", onBackup)}
           {item("AI 伴读设置", "", onAi)}
+          {item("检查更新", "", onUpdate)}
           <div className="my-1 border-t border-line" />
           {item("命令面板", "Ctrl ⇧ P", onPalette)}
         </div>
@@ -182,6 +186,7 @@ export default function Bookshelf({
   const [githubOpen, setGithubOpen] = useState(false)
   const [statsOpen, setStatsOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [updateOpen, setUpdateOpen] = useState(false)
   const [crossMeta, setCrossMeta] = useState<CrossMeta | null>(null)
   const [crossBusy, setCrossBusy] = useState<string | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
@@ -266,6 +271,7 @@ export default function Bookshelf({
   }, [])
 
   const commands: Command[] = [
+    { id: "updates", group: "设置", label: "检查更新", run: () => setUpdateOpen(true) },
     {
       id: "import",
       group: "书库",
@@ -343,9 +349,9 @@ export default function Bookshelf({
   ]
 
   return (
-    <div className="mx-auto flex min-h-full max-w-[1520px] flex-col px-6 pt-5 pb-24">
+    <div className={`mx-auto flex min-h-full min-w-0 max-w-[1520px] flex-col px-4 pt-5 sm:px-6 ${books.length ? 'pb-24' : 'pb-6'}`}>
       {/* 第一层：顶栏 */}
-      <header className="flex items-center gap-3 border-b border-line pb-4">
+      <header className="flex flex-wrap items-center gap-3 border-b border-line pb-4 [&_button]:shrink-0 [&_button]:whitespace-nowrap">
         <div className="flex shrink-0 items-center gap-2">
           <img src={appIcon} alt="" width="32" height="32" />
           <span className="text-sm font-semibold tracking-tight text-ink">
@@ -353,7 +359,7 @@ export default function Bookshelf({
           </span>
         </div>
 
-        <label className="relative block w-full max-w-md">
+        <label className="relative block min-w-0 flex-1 basis-48 max-w-md">
           <span className="sr-only">搜索</span>
           <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3">
             <svg
@@ -389,7 +395,7 @@ export default function Bookshelf({
           )}
         </label>
 
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex max-w-full flex-wrap items-center gap-2">
           <button
             onClick={() => setStatsOpen(true)}
             title="查看阅读时长记录与统计"
@@ -414,6 +420,7 @@ export default function Bookshelf({
             onAi={() => setAiSettings("ai")}
             onStats={() => setStatsOpen(true)}
             onPalette={() => setPaletteOpen(true)}
+            onUpdate={() => setUpdateOpen(true)}
           />
           <button
             onClick={() => setGithubOpen(true)}
@@ -463,6 +470,7 @@ export default function Bookshelf({
         </div>
       </header>
 
+      {updateOpen && <Suspense fallback={null}><UpdateDialog onClose={() => setUpdateOpen(false)} /></Suspense>}
       {backupOpen && (
         <Suspense fallback={null}>
           <BackupDialog onClose={() => setBackupOpen(false)} />
@@ -510,9 +518,9 @@ export default function Bookshelf({
       )}
 
       {/* 第二层：继续阅读 + 跨书关联 */}
-      <div
+      {!q && books.length > 0 && <div
         className={`mt-5 grid gap-4 ${
-          current && !q ? "lg:grid-cols-[1fr_280px]" : ""
+          current && !q && books.length >= 2 ? "lg:grid-cols-[minmax(0,1fr)_280px]" : ""
         }`}
       >
         {current && !q && (
@@ -555,7 +563,7 @@ export default function Bookshelf({
           </section>
         )}
 
-        {!q && (
+        {!q && books.length >= 2 && (
           <section className="flex flex-col justify-between gap-3 rounded-xl border border-line bg-surface p-4 text-xs">
             <div>
               <p className="font-mono text-xs tracking-wider text-amber">
@@ -588,12 +596,12 @@ export default function Bookshelf({
             </button>
           </section>
         )}
-      </div>
+      </div>}
 
       {/* 第三层：书库工具条 */}
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-lg border border-line bg-muted p-0.5">
+          <div className="flex flex-wrap rounded-lg border border-line bg-muted p-0.5">
             {STATUS_LABELS.map((s) => (
               <button
                 key={s.key}
@@ -611,7 +619,7 @@ export default function Bookshelf({
               </button>
             ))}
           </div>
-          <div className="flex rounded-lg border border-line bg-muted p-0.5">
+          <div className="flex flex-wrap rounded-lg border border-line bg-muted p-0.5">
             {FORMATS.map((f) => (
               <button
                 key={f.key}
@@ -628,7 +636,7 @@ export default function Bookshelf({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex rounded-lg border border-line bg-muted p-0.5">
             {SORTS.map((s) => (
               <button
@@ -704,7 +712,7 @@ export default function Bookshelf({
       {books.length === 0 ? (
         <div
           onClick={() => input.current?.click()}
-          className="mt-8 flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-line bg-surface/60 py-28 transition hover:border-accent/50 hover:bg-surface"
+          className="mt-6 flex min-h-40 flex-1 cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-line bg-surface/60 px-4 py-6 text-center transition hover:border-accent/50 hover:bg-surface"
         >
           <div className="grid h-12 w-12 place-items-center rounded-xl border border-line bg-muted text-ink-2">
             <svg
@@ -841,12 +849,12 @@ export default function Bookshelf({
       ) : (
         /* 列表视图 */
         <div className="mt-4 overflow-hidden rounded-xl border border-line bg-surface">
-          <div className="grid grid-cols-[auto_1fr_100px_160px_130px_90px] items-center gap-4 border-b border-line px-4 py-2.5 font-mono text-xs tracking-wider text-ink-3">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)_4.5rem_6rem_6rem] items-center gap-2 border-b border-line px-4 py-2.5 font-mono text-xs tracking-wider text-ink-3 min-[1100px]:grid-cols-[auto_minmax(0,1fr)_4.5rem_8rem_7rem_6rem] min-[1100px]:gap-4">
             <span className="w-9">封面</span>
             <span>书名 / 作者</span>
             <span>格式</span>
             <span>阅读进度</span>
-            <span>最后阅读</span>
+            <span className="hidden min-[1100px]:block">最后阅读</span>
             <span className="text-right">操作</span>
           </div>
 
@@ -854,7 +862,7 @@ export default function Bookshelf({
             {shown.map((b) => (
               <li
                 key={b.id}
-                className="group grid grid-cols-[auto_1fr_100px_160px_130px_90px] items-center gap-4 px-4 py-2.5 transition hover:bg-ink/[0.03]"
+                className="group grid grid-cols-[auto_minmax(0,1fr)_4.5rem_6rem_6rem] items-center gap-2 px-4 py-2.5 transition hover:bg-ink/[0.03] min-[1100px]:grid-cols-[auto_minmax(0,1fr)_4.5rem_8rem_7rem_6rem] min-[1100px]:gap-4"
                 onContextMenu={(e) => {
                   e.preventDefault()
                   setCtx({
@@ -875,7 +883,7 @@ export default function Bookshelf({
                 <div className="min-w-0 pr-2">
                   <button
                     onClick={() => onOpen(b)}
-                    className="truncate text-left text-xs font-medium text-ink transition hover:text-accent"
+                    className="w-full truncate text-left text-xs font-medium text-ink transition hover:text-accent"
                   >
                     {b.title}
                   </button>
@@ -902,11 +910,11 @@ export default function Bookshelf({
                   </span>
                 </div>
 
-                <span className="font-mono text-xs text-ink-3">
+                <span className="hidden font-mono text-xs text-ink-3 min-[1100px]:block">
                   {ago(b.last_read_at)}
                 </span>
 
-                <div className="flex items-center justify-end gap-1.5">
+                <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                   <button
                     onClick={() => onOpen(b)}
                     className="rounded border border-line px-2.5 py-1 text-xs text-ink-2 transition hover:border-accent hover:text-ink"
