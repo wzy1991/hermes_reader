@@ -121,7 +121,7 @@ function ShelfMenu({
       className="flex w-full items-center justify-between gap-4 px-3 py-2 text-left text-xs text-ink transition hover:bg-muted"
     >
       <span>{label}</span>
-      {hint && <span className="font-mono text-[10px] text-ink-3">{hint}</span>}
+      {hint && <span className="font-mono text-xs text-ink-3">{hint}</span>}
     </button>
   )
 
@@ -383,7 +383,7 @@ export default function Bookshelf({
               ✕
             </button>
           ) : (
-            <span className="kbd absolute top-1/2 right-2 -translate-y-1/2 text-[9px]">
+            <span className="kbd absolute top-1/2 right-2 -translate-y-1/2 text-[0.5625rem]">
               Ctrl K
             </span>
           )}
@@ -525,7 +525,7 @@ export default function Bookshelf({
               <BookCover book={current} />
             </button>
             <div className="min-w-0 flex-1 basis-56">
-              <p className="font-mono text-[11px] tracking-wider text-accent">
+              <p className="font-mono text-xs tracking-wider text-accent">
                 {current.progress >= 0.99 ? "最近读完" : "继续阅读"}
               </p>
               <p className="mt-1 truncate font-serif text-base font-semibold text-ink">
@@ -558,7 +558,7 @@ export default function Bookshelf({
         {!q && (
           <section className="flex flex-col justify-between gap-3 rounded-xl border border-line bg-surface p-4 text-xs">
             <div>
-              <p className="font-mono text-[11px] tracking-wider text-amber">
+              <p className="font-mono text-xs tracking-wider text-amber">
                 跨书关联
               </p>
               {crossMeta ? (
@@ -605,7 +605,7 @@ export default function Bookshelf({
                 }`}
               >
                 {s.label}
-                <span className="font-mono text-[10px] text-ink-3">
+                <span className="font-mono text-xs text-ink-3">
                   {counts[s.key]}
                 </span>
               </button>
@@ -694,7 +694,7 @@ export default function Bookshelf({
               </svg>
             </button>
           </div>
-          <span className="ml-1 font-mono text-[11px] text-ink-3">
+          <span className="ml-1 font-mono text-xs text-ink-3">
             共 {shown.length} 本
           </span>
         </div>
@@ -766,13 +766,13 @@ export default function Bookshelf({
                   <BookCover book={b} />
 
                   {/* 格式标签 */}
-                  <span className="absolute top-2 left-2 rounded bg-ink/70 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white uppercase backdrop-blur">
+                  <span className="absolute top-2 left-2 rounded bg-ink/70 px-1.5 py-0.5 font-mono text-[0.5625rem] font-semibold text-white uppercase backdrop-blur">
                     {displayFormat(b)}
                   </span>
 
                   {/* 隐私锁 */}
                   {privacy.books.has(b.id) && (
-                    <span className="absolute top-2 right-2 rounded bg-ink/70 px-1.5 py-0.5 text-[10px] text-amber-soft backdrop-blur">
+                    <span className="absolute top-2 right-2 rounded bg-ink/70 px-1.5 py-0.5 text-xs text-amber-soft backdrop-blur">
                       🔒
                     </span>
                   )}
@@ -790,7 +790,7 @@ export default function Bookshelf({
                     >
                       {pct > 0 ? `已读 ${pct}%` : "未读"}
                     </span>
-                    <span className="max-w-[80px] truncate font-mono text-[10px] text-ink-3">
+                    <span className="max-w-[80px] truncate font-mono text-xs text-ink-3">
                       {b.author || "佚名"}
                     </span>
                   </div>
@@ -804,7 +804,7 @@ export default function Bookshelf({
                   </div>
 
                   {/* 上次阅读时间 */}
-                  <p className="mt-1.5 font-mono text-[10.5px] text-ink-3">
+                  <p className="mt-1.5 font-mono text-[0.65625rem] text-ink-3">
                     {b.last_read_at ? ago(b.last_read_at) : "未开始"}
                   </p>
 
@@ -841,7 +841,7 @@ export default function Bookshelf({
       ) : (
         /* 列表视图 */
         <div className="mt-4 overflow-hidden rounded-xl border border-line bg-surface">
-          <div className="grid grid-cols-[auto_1fr_100px_160px_130px_90px] items-center gap-4 border-b border-line px-4 py-2.5 font-mono text-[10px] tracking-wider text-ink-3">
+          <div className="grid grid-cols-[auto_1fr_100px_160px_130px_90px] items-center gap-4 border-b border-line px-4 py-2.5 font-mono text-xs tracking-wider text-ink-3">
             <span className="w-9">封面</span>
             <span>书名 / 作者</span>
             <span>格式</span>
@@ -879,13 +879,13 @@ export default function Bookshelf({
                   >
                     {b.title}
                   </button>
-                  <p className="truncate text-[11px] text-ink-3">
+                  <p className="truncate text-xs text-ink-3">
                     {b.author || "佚名"}
                   </p>
                 </div>
 
                 <div>
-                  <span className="rounded bg-ink/[0.05] px-2 py-0.5 font-mono text-[10px] uppercase text-ink-2">
+                  <span className="rounded bg-ink/[0.05] px-2 py-0.5 font-mono text-xs uppercase text-ink-2">
                     {displayFormat(b)}
                   </span>
                 </div>
@@ -943,7 +943,7 @@ export default function Bookshelf({
           onMouseDown={(e) => e.stopPropagation()}
           role="menu"
         >
-          <div className="truncate border-b border-line px-3.5 py-2 font-mono text-[11px] text-ink-3">
+          <div className="truncate border-b border-line px-3.5 py-2 font-mono text-xs text-ink-3">
             {ctx.book.title}
           </div>
           <button

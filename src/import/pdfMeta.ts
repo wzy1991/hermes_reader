@@ -3,6 +3,11 @@
  */
 import type { ParsedMeta } from './epubMeta'
 
+export function pdfDocumentOptions() {
+  const base = `${import.meta.env.BASE_URL}pdfjs/`
+  return { cMapUrl: `${base}cmaps/`, cMapPacked: true, standardFontDataUrl: `${base}standard_fonts/`, wasmUrl: `${base}wasm/` }
+}
+
 export async function loadPdfjs() {
   const pdfjs = await import('pdfjs-dist')
   const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
@@ -24,7 +29,7 @@ function cleanPdfString(s: string | undefined): string {
 export async function readPdfMeta(bytes: Uint8Array): Promise<ParsedMeta> {
   const pdfjs = await loadPdfjs()
   // pdf.js 会转移 buffer 所有权，传副本
-  const task = pdfjs.getDocument({ data: bytes.slice() })
+  const task = pdfjs.getDocument({ ...pdfDocumentOptions(), data: bytes.slice() })
   const doc = await task.promise
   const { info } = (await doc.getMetadata()) as { info: Record<string, string> }
 

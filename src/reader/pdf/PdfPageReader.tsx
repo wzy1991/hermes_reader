@@ -11,7 +11,8 @@
  * - 搜索 / 正文抽取 / 当前章节由 PdfReader 基于重排文本代理
  */
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { loadPdfjs } from '@/import/pdfMeta'
+import { loadPdfjs, pdfDocumentOptions } from '@/import/pdfMeta'
+import LoadingState from '@/components/LoadingState'
 import { readFile } from '@/storage/fileStore'
 import { THEME_COLORS } from '../layoutPrefs'
 import { isTypingTarget } from '../shortcuts'
@@ -72,6 +73,8 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
   pageRef.current = page
   const scroll = prefs.readMode === 'scroll'
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  const [slow, setSlow] = useState(false)
   const [containerSize, setContainerSize] = useState({
     w: typeof window !== 'undefined' ? window.innerWidth : 1000,
     h: typeof window !== 'undefined' ? window.innerHeight : 700,
@@ -92,6 +95,8 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
     let task: any = null
     setPdf(null)
     setLoadError(null)
+    setSlow(false)
+    const timeout = setTimeout(() => { if (!cancelled) setSlow(true) }, 12000)
 
     ;(async () => {
       try {
@@ -99,23 +104,25 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
         if (cancelled) return
 
         task = pdfjs.getDocument({
+          ...pdfDocumentOptions(),
           data: bytes.slice(),
-          cMapUrl: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/cmaps/',
-          cMapPacked: true,
         })
         const doc = await task.promise
         if (cancelled) return
 
         const total = doc.numPages
-        const start = parseInitialPage(initialPos.current, total)
-        const vp = (await doc.getPage(1)).getViewport({ scale: 1 })
+        const fallbackPage = Math.max(1, Math.min(total, Math.round((cb.current.initialProgress ?? 0) * (total - 1)) + 1))
+        const requested = initialPos.current ? parseInitialPage(initialPos.current, total) : fallbackPage
+        const vp = (await doc.getPage(requested)).getViewport({ scale: 1 })
         if (cancelled) return
+        const start = initialPos.current ? parseInitialPage(initialPos.current, total) : fallbackPage
         setRatio(vp.height / vp.width || 1.414)
         pageFloat.current = start - 1
         setNumPages(total)
         pageRef.current = start
         setPage(start)
         setPdf(doc)
+        clearTimeout(timeout)
         // 立即上报一次位置：从重排切回原版后不翻页也能记住"原版模式"，下次打开仍是原版
         cb.current.onRelocate({ pos: `pdf:${start}`, progress: total > 1 ? (start - 1) / (total - 1) : 0, chapter: `第 ${start} 页 / 共 ${total} 页` })
 
@@ -131,6 +138,7 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
           /* 目录解析失败不阻塞正文 */
         }
       } catch (err) {
+        clearTimeout(timeout)
         if (!cancelled) {
           console.error('PDF 加载失败:', err)
           setLoadError(err instanceof Error ? err.message : String(err))
@@ -140,10 +148,16 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
 
     return () => {
       cancelled = true
+      clearTimeout(timeout)
       // pdf.js v6 的文档对象没有 destroy()，需通过加载任务释放（同时会终止未完成的加载）
       void task?.destroy()
     }
-  }, [filePath])
+  }, [filePath, loadAttempt])
+
+  const retryDocument = () => {
+    if (numPages) initialPos.current = `pdf:${pageRef.current}`
+    setLoadAttempt((n) => n + 1)
+  }
 
   // 2. 监听容器尺寸
   useEffect(() => {
@@ -189,7 +203,8 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
 
   const turnTo = useCallback(
     (targetPage: number) => {
-      if (!numPages) return
+      initialPos.current = `pdf:${Math.max(1, targetPage)}`
+      if (!pdf || !numPages) return
       const p = Math.max(1, Math.min(numPages, targetPage))
       pageRef.current = p
       setPage(p)
@@ -197,7 +212,7 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
       if (scroll && scroller.current) scroller.current.scrollTop = PAD + (p - 1) * strideY
       report(p)
     },
-    [numPages, scroll, strideY, report],
+    [pdf, numPages, scroll, strideY, report],
   )
 
   /** 滚动模式：由 scrollTop 推出当前页（视口上方 30% 处所在页）与挂载范围 */
@@ -279,6 +294,7 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
 
   const onMouseUp = (e: React.MouseEvent) => {
     if (e.button !== 0) return
+    if ((e.target as HTMLElement).closest('button, input, select, a')) return
     const el = host.current
     if (!el) return
     const info = selectionInfo('select')
@@ -335,6 +351,11 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
   useImperativeHandle(
     ref,
     () => ({
+      getPosition() {
+        if (!pdf) return initialPos.current
+        if (scroll) syncScroll()
+        return numPages ? `pdf:${pageRef.current}` : initialPos.current
+      },
       goTo(target: string) {
         const m = target.match(/^pdf:(\d+)/)
         if (m?.[1]) turnTo(parseInt(m[1], 10))
@@ -355,7 +376,7 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [turnTo, next, prev, scroll],
+    [turnTo, next, prev, scroll, syncScroll, numPages, pdf],
   )
 
   const pagesInView: number[] = []
@@ -371,17 +392,14 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
       onWheel={onWheel}
     >
       {!pdf && !loadError && (
-        <div className="absolute inset-0 z-10 grid place-items-center bg-inherit font-mono text-xs tracking-[0.2em] uppercase opacity-70">
-          加载 PDF…
+        <div className="absolute inset-0 z-10 flex items-center overflow-auto bg-inherit">
+          <LoadingState label={slow ? 'PDF 加载时间较长，可继续等待或重试…' : '正在打开 PDF 并恢复页码…'} onRetry={slow ? retryDocument : undefined} />
         </div>
       )}
 
       {loadError && (
         <div className="absolute inset-0 z-10 grid place-items-center px-8 text-center text-sm text-danger">
-          <div>
-            <p className="font-semibold">无法打开此 PDF</p>
-            <p className="mt-1 font-mono text-xs opacity-75">{loadError}</p>
-          </div>
+          <LoadingState label="" error={`无法打开此 PDF：${loadError}`} onRetry={retryDocument} />
         </div>
       )}
 
@@ -408,7 +426,7 @@ const PdfPageReader = forwardRef<ReaderHandle, Props>(function PdfPageReader(pro
 
       {/* 底部信息条 */}
       {pdf && numPages > 0 && (
-        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex items-center justify-center gap-3 font-mono text-[11px] tracking-[0.15em] opacity-60">
+        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex items-center justify-center gap-3 font-mono text-xs text-ink-2">
           <span>
             {shown.length > 1 ? `${page}–${page + 1}` : page} / {numPages}
           </span>

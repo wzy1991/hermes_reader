@@ -2,6 +2,7 @@
  * 排版面板：阅读方式（滚动/翻页）、字号、行距、页边距、字体、单/双栏（翻页时）、主题。每本书独立保存。
  */
 import { FONT_STACKS, LIMITS, THEME_COLORS, type FontFamily, type LayoutPrefs, type ReadMode, type ReaderTheme } from '../layoutPrefs'
+import { useInterfacePrefs } from '../interfacePrefs'
 
 interface Props {
   prefs: LayoutPrefs
@@ -41,6 +42,7 @@ function Seg<T extends string | number>({ label, value, options, onChange }: { l
 }
 
 export default function LayoutPanel({ prefs, onChange, onReset }: Props) {
+  const [ui, setUi] = useInterfacePrefs()
   const set = <K extends keyof LayoutPrefs>(k: K) => (v: LayoutPrefs[K]) => onChange((p) => ({ ...p, [k]: v }))
   return (
     <div className="glass max-h-[calc(100dvh-64px)] w-[352px] max-w-[calc(100vw-24px)] space-y-4 overflow-y-auto bg-surface p-5 text-sm">
@@ -78,6 +80,12 @@ export default function LayoutPanel({ prefs, onChange, onReset }: Props) {
         ]}
       />
       {prefs.readMode === 'paged' && <Seg<1 | 2> label="分栏" value={prefs.columns} onChange={set('columns')} options={[{ v: 1, t: '单栏' }, { v: 2, t: '双栏' }]} />}
+      <div className="space-y-4 border-t border-line pt-4">
+        <p className="text-xs text-ink-2">界面 · 对本机所有书籍生效</p>
+        <Slider label="界面字号" value={ui.fontSize} min={16} max={22} step={1} unit="px" onChange={(fontSize) => setUi({ fontSize })} />
+        <Slider label="侧栏宽度" value={ui.sidebarWidth} min={240} max={520} step={10} unit="px" onChange={(sidebarWidth) => setUi({ sidebarWidth })} />
+        <button className="text-xs text-accent hover:underline" onClick={() => setUi({ fontSize: 16, sidebarWidth: 300 })}>恢复界面默认</button>
+      </div>
     </div>
   )
 }

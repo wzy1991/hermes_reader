@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { alignPage, itemRuns, offsetAt } from '@/reader/pdf/textAlign'
-import { joinPages, pageOffsets } from '@/reader/flow/pdfDoc'
-import { assembleDoc } from '@/reader/flow/flowDoc'
+import { filterPageMargins, joinPages, pageOffsets } from '@/reader/flow/pdfDoc'
+import { assembleDoc, decodeFlow, encodePdfOffset, pdfPageAt } from '@/reader/flow/flowDoc'
 
 describe('joinPages / pageOffsets：每页文字的精确起点', () => {
   // 第 1 页末段无句末标点 → 第 2 页首段续接；第 3 页无文字
@@ -25,6 +25,34 @@ describe('joinPages / pageOffsets：每页文字的精确起点', () => {
     const d = assembleDoc(r.parts, [])
     expect(d.text).toBe('the international order.')
     expect(d.text.slice(pageOffsets(d, r.pageStart)[1]!)).toBe('national order.')
+  })
+  it('不会跨空页合并续段，页偏移保持单调', () => {
+    const r = joinPages([['未完成的上段'], [], ['下一页内容。'], ['结尾。']])
+    const d = assembleDoc(r.parts, [])
+    const offsets = pageOffsets(d, r.pageStart)
+    expect(offsets).toEqual([...offsets].sort((a, b) => a - b))
+    expect(offsets[1]).toBe(offsets[2])
+    expect(r.parts.map((p) => p.text)).toEqual(['未完成的上段', '下一页内容。', '结尾。'])
+  })
+  it('多个页共用偏移时保留原版第 22 页，不误跳到第 225 页', () => {
+    const d = { ...assembleDoc([{ text: '末页文字' }], []), pages: Array(225).fill(0) }
+    const saved = decodeFlow(encodePdfOffset(0, 22))!
+    expect(saved.page).toBe(22)
+    expect(pdfPageAt(d, saved.start, saved.page)).toBe(22)
+    expect(pdfPageAt(d, 1, 22)).toBe(225)
+  })
+})
+
+describe('PDF 页眉页脚过滤', () => {
+  it('只过滤重复的边缘行，保留正文内相同文本和单次版权内容', () => {
+    const line = (text: string, y: number) => ({ text, y, x: 40, width: 400, height: 12 })
+    const pages = Array.from({ length: 4 }, (_, i) => ({ height: 800, lines: [
+      line(`Book title ${i + 1}`, 30), line('Copyright Example Press', 775),
+      line('Book title 1', 200), line(i === 0 ? 'Unique copyright and dedication' : 'Body text', 730),
+    ] }))
+    const result = filterPageMargins(pages)
+    expect(result.removed).toBe(8)
+    expect(result.lines[0]!.map((l) => l.text)).toEqual(['Book title 1', 'Unique copyright and dedication'])
   })
 })
 

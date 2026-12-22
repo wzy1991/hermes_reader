@@ -13,7 +13,7 @@
   --color-line: #dde3ea;
   --color-ink: #16202c;
   --color-ink-2: #4b5768;
-  --color-ink-3: #66728a;
+  --color-ink-3: #566379;
   --color-accent: #2b6585;
   --color-accent-hover: #22546f;
   --color-amber: #9a6410;
@@ -89,7 +89,7 @@
   }
   .kbd {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: 0.75rem;
     padding: 2px 5px;
     border-radius: 5px;
     border: 1px solid var(--color-line);

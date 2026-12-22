@@ -34,11 +34,6 @@ interface Rect {
   h: number
 }
 
-const ignorable = (e: unknown) => {
-  const name = (e as { name?: string })?.name
-  return name === 'RenderingCancelledException' || name === 'AbortException'
-}
-
 export default function PdfPageView({ pdf, num, maxW, maxH, flowDoc, marks, onMap }: Props) {
   const wrap = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -49,12 +44,25 @@ export default function PdfPageView({ pdf, num, maxW, maxH, flowDoc, marks, onMa
   const [text, setText] = useState<{ items: string[]; divs: HTMLElement[] } | null>(null)
   const [rects, setRects] = useState<Rect[]>([])
 
-  // 画面 + 文字层
+  const [attempt, setAttempt] = useState(0)
+  const renderKey = `${num}:${maxW}:${maxH}:${attempt}`
+  const [renderState, setRenderState] = useState<{ key: string; phase: 'loading' | 'ready' | 'empty' | 'error'; message?: string }>({ key: '', phase: 'loading' })
+  const phase = renderState.key === renderKey ? renderState.phase : 'loading'
+  const [textWarning, setTextWarning] = useState<string | null>(null)
+  const [slow, setSlow] = useState(false)
+
+  // Raster completion, blank pages and failure are separate states. Text-layer failure does not hide a readable page.
   useEffect(() => {
     let cancelled = false
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let textLayer: any = null
+    let renderTask: any = null
     setText(null)
+    setRects([])
+    layer.current?.replaceChildren()
+    setTextWarning(null)
+    setSlow(false)
+    setRenderState({ key: renderKey, phase: 'loading' })
+    const timeout = setTimeout(() => { if (!cancelled) setSlow(true) }, 12000)
     ;(async () => {
       const page = await pdf.getPage(num)
       if (cancelled) return
@@ -64,41 +72,51 @@ export default function PdfPageView({ pdf, num, maxW, maxH, flowDoc, marks, onMa
       const w = Math.floor(viewport.width)
       const h = Math.floor(viewport.height)
       setSize({ w, h })
-
-      // 同一画布不能并发渲染：等上一次（已取消的）渲染真正结束
       await lastRender.current?.promise.catch(() => {})
+      if (cancelled) return
       const cv = canvas.current
       const ctx = cv?.getContext('2d')
-      if (cancelled || !cv || !ctx) return
+      if (!cv || !ctx) throw new Error('无法创建页面画布，请重试')
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
       cv.width = Math.floor(viewport.width * dpr)
       cv.height = Math.floor(viewport.height * dpr)
       cv.style.width = `${w}px`
       cv.style.height = `${h}px`
-      const task = page.render({ canvasContext: ctx, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined })
-      lastRender.current = task
-
-      const [pdfjs, tc] = await Promise.all([loadPdfjs(), page.getTextContent()])
-      const el = layer.current
-      if (cancelled || !el) return
-      el.replaceChildren()
-      el.style.setProperty('--total-scale-factor', String(scale))
-      textLayer = new pdfjs.TextLayer({ textContentSource: tc, container: el, viewport })
-      await textLayer.render()
+      renderTask = page.render({ canvas: cv, canvasContext: ctx, viewport, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined })
+      lastRender.current = renderTask
+      await renderTask.promise
       if (cancelled) return
-      const divs: HTMLElement[] = textLayer.textDivs
-      divs.forEach((d, i) => (d.dataset.i = String(i)))
-      setText({ items: [...textLayer.textContentItemsStr], divs: [...divs] })
-      await task.promise
+      clearTimeout(timeout)
+      setRenderState({ key: renderKey, phase: 'ready' })
+      try {
+        const [pdfjs, tc, ops] = await Promise.all([loadPdfjs(), page.getTextContent(), page.getOperatorList()])
+        const el = layer.current
+        if (cancelled || !el) return
+        // No text alone is not evidence of a blank page: scanned images and diagrams have drawing operators.
+        if (!ops.fnArray.length && !tc.items.some((item: { str?: string }) => item.str?.trim())) {
+          setRenderState({ key: renderKey, phase: 'empty' })
+        }
+        el.replaceChildren()
+        el.style.setProperty('--total-scale-factor', String(scale))
+        textLayer = new pdfjs.TextLayer({ textContentSource: tc, container: el, viewport })
+        await textLayer.render()
+        if (cancelled) return
+        const divs: HTMLElement[] = textLayer.textDivs
+        divs.forEach((d, i) => (d.dataset.i = String(i)))
+        setText({ items: [...textLayer.textContentItemsStr], divs: [...divs] })
+      } catch {
+        if (!cancelled) setTextWarning('文字层暂不可用，原版页面仍可阅读')
+      }
     })().catch((e: unknown) => {
-      if (!ignorable(e)) console.error(`渲染第 ${num} 页错误:`, e)
-    })
+      if (!cancelled) setRenderState({ key: renderKey, phase: 'error', message: e instanceof Error ? e.message : String(e) })
+    }).finally(() => clearTimeout(timeout))
     return () => {
       cancelled = true
-      lastRender.current?.cancel()
+      clearTimeout(timeout)
+      renderTask?.cancel()
       textLayer?.cancel()
     }
-  }, [pdf, num, maxW, maxH])
+  }, [pdf, num, maxW, maxH, attempt, renderKey])
 
   // 文字层 ⇄ 全文对齐
   const align = useMemo(() => {
@@ -140,10 +158,11 @@ export default function PdfPageView({ pdf, num, maxW, maxH, flowDoc, marks, onMa
     <div
       ref={wrap}
       className="relative shrink-0 overflow-hidden rounded-lg bg-white shadow-[0_12px_36px_rgb(0_0_0/0.45)] ring-1 ring-line"
-      style={size ? { width: size.w, height: size.h } : undefined}
+      style={{ width: size?.w ?? maxW, height: size?.h ?? maxH }}
+      aria-label={`PDF 第 ${num} 页`} aria-busy={phase === 'loading'}
     >
-      <canvas ref={canvas} className="block" />
-      <div className="pointer-events-none absolute inset-0">
+      <canvas ref={canvas} className="block" style={{ visibility: phase === 'loading' || phase === 'error' ? 'hidden' : 'visible' }} />
+      <div className="pointer-events-none absolute inset-0" hidden={phase !== 'ready'}>
         {rects.map((r) => {
           const flash = r.id === 'flash'
           return (
@@ -156,7 +175,18 @@ export default function PdfPageView({ pdf, num, maxW, maxH, flowDoc, marks, onMa
           )
         })}
       </div>
-      <div ref={layer} className="textLayer" data-page={num} />
+      <div ref={layer} className="textLayer" data-page={num} hidden={phase !== 'ready'} />
+      {(phase === 'loading' || phase === 'error' || phase === 'empty') && (
+        <div role={phase === 'error' ? 'alert' : 'status'} className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-white px-6 text-center text-sm text-slate-700">
+          {phase === 'loading' && <span aria-hidden="true" className="size-5 rounded-full border-2 border-slate-200 border-t-sky-700 motion-safe:animate-spin" />}
+          <p>{phase === 'loading' ? `正在加载第 ${num} 页…` : phase === 'empty' ? `第 ${num} 页为空白页（已加载完成）` : `第 ${num} 页加载失败`}</p>
+          {phase === 'error' && <p className="max-w-full break-words text-xs">{renderState.message}</p>}
+          {phase === 'loading' && slow && <p className="text-xs">页面处理时间较长，可继续等待或重试。</p>}
+          {(phase === 'error' || (phase === 'loading' && slow)) && <button onClick={() => setAttempt((n) => n + 1)} className="rounded-lg border border-slate-300 px-4 py-2 text-sky-800 hover:bg-slate-50">重试此页</button>}
+        </div>
+      )}
+      {phase === 'ready' && <span role="status" className="sr-only">第 {num} 页已加载</span>}
+      {textWarning && phase === 'ready' && <div role="status" className="absolute inset-x-2 bottom-2 rounded bg-white/95 p-2 text-xs text-slate-700">{textWarning}<button className="ml-2 text-sky-800 underline" onClick={() => setAttempt((n) => n + 1)}>重试</button></div>}
     </div>
   )
 }

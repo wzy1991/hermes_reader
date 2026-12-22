@@ -34,21 +34,48 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function mount(readMode: 'scroll' | 'paged', lineWidth = 38, lineHeight = 1.8) {
+async function mount(readMode: 'scroll' | 'paged', lineWidth = 38, lineHeight = 1.8, initialPos: string | null = null) {
   const ref = createRef<ReaderHandle>()
+  const onRelocate = vi.fn()
   let toc: TocItem[] = []
   await act(async () => {
     root.render(createElement(FlowReader, {
-      ref, bookId: 'qa', filePath: 'qa.txt', format: 'txt', initialPos: null,
+      ref, bookId: 'qa', filePath: 'qa.txt', format: 'txt', initialPos,
       prefs: { ...DEFAULT_PREFS, readMode, lineWidth, lineHeight }, highlights: [], flash: null,
-      onToc: (items) => { toc = items }, onRelocate: () => {}, onSelect: () => {},
+      onToc: (items) => { toc = items }, onRelocate, onSelect: () => {},
       onHighlightClick: () => {}, onCenterTap: () => {}, onKey: () => {},
     }))
   })
-  return { ref, toc }
+  return { ref, toc, onRelocate }
 }
 
 describe('重排阅读交互', () => {
+  it.each(['恢复阅读', '目录跳转'])('%s 后忽略排版产生的滚动，用户滚动才更新位置', async (entry) => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => { frames.push(cb); return frames.length }))
+    // 首个可见段落起点为 4，精确阅读位置在该段内的第 5 个字符；两者不能混淆。
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const start = this.dataset.s
+      const top = start === undefined ? 0 : Number(start) < 4 ? -40 : 20 + Number(start)
+      return new DOMRect(0, top, 800, start === undefined ? 600 : 20)
+    })
+    const { ref, onRelocate } = await mount('scroll', 38, 1.8, entry === '恢复阅读' ? 'flow:5' : null)
+    if (entry === '目录跳转') await act(async () => ref.current!.goTo('flow:5'))
+    const frame = container.querySelector('article')!.parentElement!
+    onRelocate.mockClear()
+    await act(async () => frame.dispatchEvent(new Event('scroll')))
+    expect(frames).toHaveLength(0)
+    expect(ref.current!.getPosition!()).toBe('flow:5')
+    expect(onRelocate).not.toHaveBeenCalled()
+
+    await act(async () => {
+      frame.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 100 }))
+      frame.dispatchEvent(new Event('scroll'))
+      for (const callback of frames.splice(0)) callback(0)
+    })
+    expect(ref.current!.getPosition!()).toBe('flow:4')
+    expect(onRelocate).toHaveBeenCalledWith(expect.objectContaining({ pos: 'flow:4' }))
+  })
   it('滚动时限制行宽，普通段落继承用户行距', async () => {
     await mount('scroll', 32, 2.1)
     const article = container.querySelector('article')!

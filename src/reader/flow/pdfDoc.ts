@@ -4,7 +4,8 @@
  * 2. 用行距/行宽/句末标点启发式把行合并成段落（中文直接拼接，西文补空格、去连字符）；
  * 3. 过滤页码行；章节来自 PDF 书签(outline)，没有则每 10 页一节。
  */
-import { loadPdfjs } from '@/import/pdfMeta'
+import { loadPdfjs, pdfDocumentOptions } from '@/import/pdfMeta'
+import { pdfToc } from '../pdf/pdfToc'
 import { assembleDoc, type FlowDoc, type FlowImage } from './flowDoc'
 import { isHeading } from './txtDoc'
 
@@ -60,7 +61,9 @@ export function linesToParagraphsWithPos(lines: PdfLine[]): { text: string; y: n
       // 大字号短标题通常没有句末标点，不能与相邻的小字号正文连成一段。
       const titleBreak = (prev.height >= l.height * 1.3 && prev.text.trim().length <= 48) ||
         (l.height >= prev.height * 1.3 && l.text.trim().length <= 48)
-      brk = titleBreak || gap > medianGap * 1.45 || gap < 0 || ((prevShort || indented) && SENTENCE_END.test(prev.text.trim()))
+      const exampleLabel = /^(?:example|exercise|case study|示例|例题)\s*[\d一二三四五六七八九]/i
+      const blockBreak = Math.abs(l.x - prev.x) > lineH * 2.5 || exampleLabel.test(l.text.trim()) || exampleLabel.test(prev.text.trim())
+      brk = titleBreak || blockBreak || gap > medianGap * 1.45 || gap < 0 || ((prevShort || indented) && SENTENCE_END.test(prev.text.trim()))
     }
     if (brk && cur) {
       out.push({ text: cur, y: startY })
@@ -95,13 +98,36 @@ export function itemsToLines(items: TextItem[], pageHeight: number): PdfLine[] {
     const y = pageHeight - it.transform[5]!
     const h = Math.abs(it.transform[3]!) || it.height
     const last = lines[lines.length - 1]
-    if (last && Math.abs(last.y - y) < h * 0.5) {
+    const horizontalGap = last ? x - (last.x + last.width) : 0
+    if (last && Math.abs(last.y - y) < h * 0.5 && horizontalGap >= -h * 0.5 && horizontalGap < h * 3) {
       const gap = x - (last.x + last.width)
       last.text += gap > h * 0.25 && !CJK.test(it.str[0]!) ? ` ${it.str}` : it.str
       last.width = Math.max(last.width, x + it.width - last.x)
     } else lines.push({ text: it.str, x, y, width: it.width, height: h })
   }
   return lines
+}
+
+/** Only repeated short lines at page edges are treated as running furniture. */
+export function filterPageMargins(pages: { lines: PdfLine[]; height: number }[]): { lines: PdfLine[][]; removed: number } {
+  const key = (line: PdfLine, height: number) => {
+    const text = line.text.trim()
+    const edge = line.y < height * 0.08 ? 'top' : line.y > height * 0.94 ? 'bottom' : null
+    return edge && text.length <= 160 ? `${edge}:${text.toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ')}` : null
+  }
+  const counts = new Map<string, number>()
+  for (const page of pages) {
+    const seen = new Set(page.lines.map((line) => key(line, page.height)).filter((k): k is string => k !== null))
+    for (const k of seen) counts.set(k, (counts.get(k) ?? 0) + 1)
+  }
+  let removed = 0
+  const threshold = Math.max(3, Math.ceil(pages.length * 0.3))
+  const lines = pages.map((page) => page.lines.filter((line) => {
+    const k = key(line, page.height)
+    if (k && (counts.get(k) ?? 0) >= threshold) { removed++; return false }
+    return true
+  }))
+  return { lines, removed }
 }
 
 function multiplyMatrix(m1: number[], m2: number[]): number[] {
@@ -327,17 +353,19 @@ export function joinPages(pageParas: PageParaItem[][]) {
   const parts: FlowPagePart[] = []
   const pageFirstPara: number[] = [] // 每页第一个"新起"段落的下标（书签 → 章节用）
   const pageStart: { part: number; off: number }[] = []
+  let previousPageHadContent = false
   for (const src of pageParas) {
     const paras = src.map((p) => (typeof p === 'string' ? { text: p } : { ...p }))
     pageFirstPara.push(parts.length)
     const last = parts[parts.length - 1]
-    if (paras.length && last && !last.image && !paras[0]!.image && last.text && !SENTENCE_END.test(last.text)) {
+    if (previousPageHadContent && paras.length && last && !last.image && !paras[0]!.image && last.text && !SENTENCE_END.test(last.text)) {
       const first = paras.shift()!
       const joined = joinLine(last.text, first.text)
       pageStart.push({ part: parts.length - 1, off: joined.length - first.text.length })
       last.text = joined
     } else pageStart.push({ part: parts.length, off: 0 })
     parts.push(...paras)
+    previousPageHadContent = src.length > 0
   }
   return { parts, pageFirstPara, pageStart }
 }
@@ -349,55 +377,53 @@ export function pageOffsets(doc: FlowDoc, pageStart: { part: number; off: number
 
 export async function buildPdfDoc(bytes: Uint8Array, onProgress?: (done: number, total: number) => void): Promise<FlowDoc> {
   const pdfjs = await loadPdfjs()
-  const task = pdfjs.getDocument({ data: bytes.slice() })
-  const doc = await task.promise
-  const pageParas: FlowPagePart[][] = []
-
-  for (let n = 1; n <= doc.numPages; n++) {
-    const page = await doc.getPage(n)
-    const vp = page.getViewport({ scale: 1 })
-    const tc = await page.getTextContent()
-    const pageImages = await extractPageImages(page, vp, tc.items.length)
-    const textParas = linesToParagraphsWithPos(itemsToLines(tc.items as TextItem[], vp.height))
-    pageParas.push(mergePageContent(textParas, pageImages))
-    page.cleanup()
-    onProgress?.(n, doc.numPages)
-  }
-  const { parts, pageFirstPara, pageStart } = joinPages(pageParas)
-
-  // 书签 → 章节
-  const starts: { title: string; para: number }[] = []
+  const task = pdfjs.getDocument({ ...pdfDocumentOptions(), data: bytes.slice() })
   try {
-    const outline = (await doc.getOutline()) ?? []
-    for (const item of outline) {
-      const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest
-      if (!dest?.[0]) continue
-      const pageIndex = await doc.getPageIndex(dest[0])
-      starts.push({ title: item.title, para: pageFirstPara[pageIndex] ?? 0 })
+    const doc = await task.promise
+    const pages: { lines: PdfLine[]; height: number; textItems: number }[] = []
+    // Inspect text first; image-only books must not become hundreds of indistinguishable flow:0 pages.
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n)
+      const vp = page.getViewport({ scale: 1 })
+      const tc = await page.getTextContent()
+      pages.push({ lines: itemsToLines(tc.items as TextItem[], vp.height), height: vp.height, textItems: tc.items.length })
+      page.cleanup()
+      onProgress?.(n, doc.numPages * 2)
     }
-  } catch {
-    /* 书签损坏时忽略 */
+    const filtered = filterPageMargins(pages)
+    if (!filtered.lines.some((lines) => linesToParagraphs(lines).some((text) => text.trim()))) {
+      return { ...assembleDoc([], []), pages: pages.map(() => 0), reflow: { removedMarginalLines: filtered.removed } }
+    }
+    const pageParas: FlowPagePart[][] = []
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n)
+      const vp = page.getViewport({ scale: 1 })
+      const images = await extractPageImages(page, vp, pages[n - 1]!.textItems)
+      pageParas.push(mergePageContent(linesToParagraphsWithPos(filtered.lines[n - 1]!), images))
+      page.cleanup()
+      onProgress?.(doc.numPages + n, doc.numPages * 2)
+    }
+    const { parts, pageFirstPara, pageStart } = joinPages(pageParas)
+    const starts: { title: string; para: number }[] = []
+    try {
+      for (const item of await pdfToc(doc, doc.numPages)) {
+        const page = Number(item.target.slice(4))
+        starts.push({ title: item.label, para: pageFirstPara[page - 1] ?? 0 })
+      }
+    } catch { /* Paragraph content remains readable even without an outline. */ }
+    if (!starts.length) {
+      for (let p = 0; p < doc.numPages; p += 10) starts.push({ title: `第 ${p + 1}–${Math.min(doc.numPages, p + 10)} 页`, para: pageFirstPara[p] ?? 0 })
+    }
+    const seen = new Set<number>()
+    const validStarts = starts.filter((s) => !seen.has(s.para) && seen.add(s.para))
+    // A chapter boundary alone does not turn a body paragraph into a heading.
+    const titles = new Set(validStarts.map((s) => s.title.trim()))
+    parts.forEach((p) => { if (titles.has(p.text.trim()) || isHeading(p.text)) p.heading = true })
+    const out = assembleDoc(parts, validStarts)
+    out.pages = pageOffsets(out, pageStart)
+    out.reflow = { removedMarginalLines: filtered.removed }
+    return out
+  } finally {
+    await task.destroy()
   }
-  if (starts.length < 2) {
-    starts.length = 0
-    for (let p = 0; p < doc.numPages; p += 10) {
-      starts.push({ title: `第 ${p + 1}–${Math.min(doc.numPages, p + 10)} 页`, para: pageFirstPara[p] ?? 0 })
-    }
-  }
-  await task.destroy()
-  // 去重：多个书签指向同一段时保留第一个
-  const seen = new Set<number>()
-  const validStarts = starts.filter((s) => !seen.has(s.para) && seen.add(s.para))
-
-  // 标题检测：将书签对应的章节起始段或符合正则的段落标记为 heading
-  const chapterParas = new Set(validStarts.map((s) => s.para))
-  parts.forEach((p, idx) => {
-    if (chapterParas.has(idx) || isHeading(p.text)) {
-      p.heading = true
-    }
-  })
-
-  const out = assembleDoc(parts, validStarts)
-  out.pages = pageOffsets(out, pageStart)
-  return out
 }

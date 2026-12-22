@@ -38,7 +38,7 @@ describe('loadFlowDoc（PDF）', () => {
     build.mockResolvedValue(textDoc())
     await loadFlowDoc(id, 'pdf', 'library/x.pdf')
     await flush()
-    expect(files.has(`library/${id}.flow.v4.json`)).toBe(true)
+    expect(files.has(`library/${id}.flow.v5.json`)).toBe(true)
     expect((await cachedPdfDoc(id)).state).toBe('ready')
     await loadFlowDoc(id, 'pdf', 'library/x.pdf')
     expect(build).toHaveBeenCalledTimes(1)
@@ -56,6 +56,23 @@ describe('loadFlowDoc（PDF）', () => {
   it('cachedPdfDoc 没有缓存时不触发重排', async () => {
     expect((await cachedPdfDoc(id)).state).toBe('none')
     expect(build).not.toHaveBeenCalled()
+  })
+
+  it('旧缓存保留正文和标注偏移，只修复空页造成的倒序页码映射', async () => {
+    const legacy = { ...assembleDoc([{ text: '原有标注对应的全文。' }], []), pages: [0, 8, 3, 8] }
+    files.set(`library/${id}.flow.v4.json`, new TextEncoder().encode(JSON.stringify(legacy)))
+    const doc = await loadFlowDoc(id, 'pdf', 'library/x.pdf')
+    expect(doc.text).toBe(legacy.text)
+    expect(doc.paras).toEqual(legacy.paras)
+    expect(doc.pages).toEqual([0, 3, 3, 8])
+    expect(build).not.toHaveBeenCalled()
+  })
+
+  it('只有图片的缓存不再作为可重排文字，否则所有页面都会变成 flow:0', async () => {
+    const scanned = { ...assembleDoc([{ text: '', image: { src: 'data:page' } }], []), pages: Array(225).fill(0) }
+    files.set(`library/${id}.flow.v4.json`, new TextEncoder().encode(JSON.stringify(scanned)))
+    expect((await cachedPdfDoc(id)).state).toBe('scanned')
+    await expect(loadFlowDoc(id, 'pdf', 'library/x.pdf')).rejects.toBeInstanceOf(ScannedPdfError)
   })
 
   it('removeFlowCache 连旧版本缓存一起删', async () => {

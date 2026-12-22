@@ -16,6 +16,8 @@ import { scrollDirection } from '../scrollDir'
 import { HIGHLIGHT_COLORS, type EngineProps, type ReaderHandle, type SearchHit, type TocItem } from '../types'
 import { createNavigationQueue } from '../navigation'
 import { chapterForHref, chapterItemForHref, flattenToc } from './epubToc'
+import { pointCfi, visibleCfi } from './readingAnchor'
+import LoadingState from '@/components/LoadingState'
 
 /** 注入 iframe 的网页字体（父页面的 @import 不会进入 iframe） */
 const FONT_CSS = 'https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600&family=Noto+Sans+SC:wght@400;600&display=swap'
@@ -202,8 +204,6 @@ const locationTop = (view: EpubView, target: string): number => {
   }
 }
 
-const warnNav = (t: string) => (e: unknown) => console.warn('[EpubReader] 跳转失败', t, e)
-
 /** 滚动容器末尾留出一屏的空白：靠近全书末尾的章节也能被对齐到视口顶部（否则会被滚动上限卡住） */
 const padTail = (c: HTMLElement | null | undefined, h: number) => {
   if (c) c.style.paddingBottom = `${h}px`
@@ -223,6 +223,20 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
   const toc = useRef<TocItem[]>([])
   const applied = useRef(new Map<string, string>()) // cfi → `${id}:${color}`
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [reload, setReload] = useState(0)
+  const [navBusy, setNavBusy] = useState(false)
+  const [navError, setNavError] = useState<{ message: string; retry: () => void } | null>(null)
+  const [slow, setSlow] = useState(false)
+  const ready = useRef(false)
+  const navigationFailed = useRef(false)
+  // Keep the semantic target across page rounding and layout changes, until the user moves.
+  const anchor = useRef(pointCfi(props.initialPos))
+  useEffect(() => {
+    setSlow(false)
+    if (status !== 'loading' && !navBusy) return
+    const timeout = setTimeout(() => setSlow(true), 12000)
+    return () => clearTimeout(timeout)
+  }, [status, navBusy, reload])
   const cb = useRef(props)
   cb.current = props
   const prefsRef = useRef(prefs)
@@ -270,9 +284,15 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
       timer = setTimeout(() => sample(t), 150)
     }
     el.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    el.addEventListener('wheel', userNavigation, { passive: true })
+    el.addEventListener('touchstart', userNavigation, { passive: true })
+    el.addEventListener('pointerdown', userNavigation, { passive: true })
     return () => {
       clearTimeout(timer)
       el.removeEventListener('scroll', onScroll, { capture: true })
+      el.removeEventListener('wheel', userNavigation)
+      el.removeEventListener('touchstart', userNavigation)
+      el.removeEventListener('pointerdown', userNavigation)
     }
   }, [])
 
@@ -284,18 +304,37 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
     cancelHold()
   }
 
+  const userNavigation = () => {
+    anchor.current = undefined
+    cancelNavigation()
+  }
+
   const trackNav = (r: Rendition, action: (isCurrent: () => boolean) => Promise<void>, target: string, replace = true) => {
     navPending.current++
-    void navigation.current.run(action, replace).catch(warnNav(target)).finally(() => {
+    setNavBusy(true)
+    setNavError(null)
+    navigationFailed.current = false
+    const seq = navSeq.current
+    let failed = false
+    void navigation.current.run(action, replace).catch((e) => {
+      failed = true
+      if (rendition.current !== r || seq !== navSeq.current) return
+      navigationFailed.current = true
+      setNavError({ message: `章节加载失败：${e instanceof Error ? e.message : String(e)}`, retry: () => trackNav(r, action, target, replace) })
+    }).finally(() => {
       if (rendition.current !== r) return
       navPending.current--
-      if (navPending.current === 0) r.reportLocation()
+      if (navPending.current === 0) {
+        setNavBusy(false)
+        if (!failed) r.reportLocation()
+      }
     })
   }
 
   const turn = (dir: 1 | -1) => {
     const r = rendition.current
-    if (!r) return
+    if (!r || !ready.current) return
+    anchor.current = undefined
     cancelHold()
     navSeq.current++
     // 翻页保留每次按键，避免长按产生相互重叠的 display。
@@ -338,6 +377,7 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
       if (hold.current?.stop === stop) hold.current = null
       holding.current = false
       if (scrollBase.current !== null) scrollBase.current = c.scrollTop
+      if (ready.current && rendition.current === r) r.reportLocation()
     }
     const finish = () => {
       // 保持取消监听直到最后一次校正完成，防止用户已滚动后被拉回。
@@ -382,9 +422,14 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
   useEffect(() => {
     let cancelled = false
     let opened: Book | null = null
+    const initial = anchor.current || lastCfi.current || undefined
+    ready.current = false
     cancelNavigation()
     navigation.current = createNavigationQueue()
     navPending.current = 0
+    setNavBusy(false)
+    setNavError(null)
+    navigationFailed.current = false
     setStatus('loading')
     ;(async () => {
       try {
@@ -393,6 +438,8 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
         const b = ePub(bytes.slice().buffer as ArrayBuffer)
         opened = b
         book.current = b
+        await b.opened
+        if (cancelled || !host.current) return
         const scrolled = prefsRef.current.readMode === 'scroll'
         const r = b.renderTo(host.current, {
           width: '100%',
@@ -435,16 +482,17 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
           })
           // 用户自己操作正文时，立即结束跳转保持
           doc.addEventListener('keydown', (e) => {
-            cancelHold()
+            if (e.key === 'Home' || e.key === 'End') userNavigation()
+            else cancelHold()
             cb.current.onKey(e)
           })
           doc.addEventListener('wheel', (e) => {
-            if (prefsRef.current.readMode === 'scroll') cancelNavigation()
+            if (prefsRef.current.readMode === 'scroll') userNavigation()
             else cancelHold()
             onWheel(e)
           }, { passive: true })
-          doc.addEventListener('mousedown', cancelNavigation, { passive: true })
-          doc.addEventListener('touchstart', cancelNavigation, { passive: true })
+          doc.addEventListener('mousedown', userNavigation, { passive: true })
+          doc.addEventListener('touchstart', userNavigation, { passive: true })
           doc.addEventListener('mouseup', (e) => {
             if (e.button !== 0) return
             const sel = contents.window.getSelection()
@@ -469,8 +517,8 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
         })
 
         const reportLocation = (loc: Loc) => {
-          if (cancelled || rendition.current !== r || navPending.current > 0) return
-          const cfi = loc.start.cfi
+          if (cancelled || !ready.current || navigationFailed.current || rendition.current !== r || navPending.current > 0 || holding.current) return
+          const cfi = anchor.current || loc.start.cfi
           let range: Range | undefined
           try { range = r.getRange(cfi) } catch { /* 个别 CFI 尚未出现在视图中 */ }
           const item = chapterItemForHref(toc.current, loc.start.href, range)
@@ -489,16 +537,18 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
         toc.current = flattenToc(nav.toc as never)
         cb.current.onToc(toc.current)
 
-        const initial = lastCfi.current || undefined
         await r.display(initial)
         if (cancelled) return
         if (scrolled) {
           padTail(host.current?.querySelector<HTMLElement>('.epub-container'), host.current?.clientHeight ?? 0)
           if (initial) holdTarget(r, spineGet(b, initial), initial, navSeq.current, 0)
         }
+        ready.current = true
         setStatus('ready')
+        r.reportLocation()
         // 后台生成位置索引后再报一次，得到准确百分比
         void b.locations.generate(1600).then(() => {
+          if (cancelled) return
           const loc = r.currentLocation() as unknown as Loc | undefined
           if (loc?.start) reportLocation(loc)
         }).catch((e) => { if (!cancelled) console.warn('[EpubReader] 生成阅读位置索引失败', e) })
@@ -508,14 +558,22 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
       }
     })()
     return () => {
+      const r = rendition.current
+      // Sample before destruction; currentLocation can lag behind a wheel event.
+      if (r && ready.current && !anchor.current && navPending.current === 0 && !holding.current && host.current) {
+        lastCfi.current = visibleCfi(r, host.current) || currentCfi() || lastCfi.current
+      }
+      anchor.current = anchor.current || pointCfi(lastCfi.current)
+      ready.current = false
       cancelled = true
       cancelNavigation()
       opened?.destroy()
       rendition.current = null
+      book.current = null
       applied.current.clear()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.filePath, prefs.readMode])
+  }, [props.filePath, prefs.readMode, reload])
 
   // 容器尺寸变化（如隐藏/展开菜单栏、侧栏展开/收起、窗口缩放）时自适应调整
   useEffect(() => {
@@ -664,10 +722,12 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
   useImperativeHandle(ref, () => ({
     goTo(t) {
       const r = rendition.current
-      if (!r) return
+      if (!r || !ready.current) return
       // 后发的跳转覆盖先发的：较早的跳转不再定位
       const seq = ++navSeq.current
       cancelHold()
+      anchor.current = pointCfi(t)
+      lastCfi.current = anchor.current || t
       const section = scroll && book.current ? spineGet(book.current, t) : undefined
       if (!section) {
         // 翻页模式，或无法识别的目标：沿用 epub.js 的跳转
@@ -682,7 +742,7 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
       const r = rendition.current
       if (!r) return
       if (!scroll) return turn(dir)
-      cancelNavigation()
+      userNavigation()
       // continuous 管理器的滚动容器
       const box = (r as unknown as { manager?: { container?: HTMLElement } }).manager?.container
       box?.scrollBy({ top: dir * prefs.fontSize * prefs.lineHeight * 3, behavior: 'smooth' })
@@ -694,15 +754,18 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
     /** 逐章加载并搜索，可中途取消；跨章命中 */
     async search(q, signal) {
       const b = book.current
-      if (!b || !q.trim()) return []
+      if (!q.trim()) return []
+      if (!b || !ready.current) throw new Error('书籍尚未加载完成，请稍后重试')
       const hits: SearchHit[] = []
       for (const item of spineItems(b)) {
         if (signal.aborted) break
-        await item.load(b.load.bind(b))
-        const found = item.find(q.trim())
-        item.unload()
-        const chapter = chapterForHref(toc.current, item.href)
-        for (const f of found) hits.push({ target: f.cfi, chapter, excerpt: f.excerpt.trim() })
+        try {
+          await item.load(b.load.bind(b))
+          if (signal.aborted) throw new DOMException('aborted', 'AbortError')
+          const found = item.find(q.trim())
+          const chapter = chapterForHref(toc.current, item.href)
+          for (const f of found) hits.push({ target: f.cfi, chapter, excerpt: f.excerpt.trim() })
+        } finally { item.unload() }
         if (hits.length >= 300) break
       }
       return hits
@@ -750,9 +813,13 @@ const EpubReader = forwardRef<ReaderHandle, EngineProps>(function EpubReader(pro
   return (
     <div className="relative min-h-0 flex-1 transition-colors" style={{ background: c.bg, padding: readingPadding(prefs) }}>
       <div ref={host} className="h-full w-full" />
-      {status !== 'ready' && (
-        <div className="absolute inset-0 grid place-items-center font-mono text-xs tracking-[0.2em] uppercase" style={{ color: c.fg }}>
-          {status === 'loading' ? '正在打开…' : '无法打开此 EPUB'}
+      {(status !== 'ready' || navBusy || navError) && (
+        <div className="absolute inset-0 z-10 flex items-center overflow-y-auto" style={{ background: c.bg, color: c.fg }}>
+          <LoadingState
+            label={slow ? '加载时间较长，请稍候，或重试加载…' : navBusy ? '正在加载章节…' : '正在准备正文并恢复阅读位置…'}
+            error={status === 'error' ? '无法打开此 EPUB，请重试' : navError?.message}
+            onRetry={navError ? navError.retry : status === 'error' || slow ? () => setReload((n) => n + 1) : undefined}
+          />
         </div>
       )}
     </div>

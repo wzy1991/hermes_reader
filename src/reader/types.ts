@@ -41,6 +41,8 @@ export interface Relocation {
 }
 
 export interface ReaderHandle {
+  /** Synchronous snapshot before mode changes; includes input not yet reported by a throttled scroll handler. */
+  getPosition?(): string | null
   goTo(target: string): void
   next(): void
   prev(): void

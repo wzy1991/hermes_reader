@@ -430,7 +430,7 @@ export default function Reader({ book, jumpTo, initialAiTab, onBack, onOpenBook 
   }
 
   const showToolbar = immersive ? toolbarShown : toolbarVisible
-  const searchFn = useMemo(() => (q: string, s: AbortSignal) => engine.current?.search(q, s) ?? Promise.resolve([]), [])
+  const searchFn = useMemo(() => (q: string, s: AbortSignal) => engine.current?.search(q, s) ?? Promise.reject(new Error('阅读器尚未就绪，请稍后重试')), [])
 
   /** 拖动 AI 面板左边缘调整宽度；松开时记住宽度 */
   const startAiResize = (e: React.PointerEvent) => {
@@ -597,7 +597,7 @@ export default function Reader({ book, jumpTo, initialAiTab, onBack, onOpenBook 
         {aiOpen && (
           // 宽屏时与正文并排、宽度可拖动；窄窗口（<1200px）时以抽屉覆盖在正文右侧
           <div
-            className="relative flex h-full w-[var(--ai-w)] max-w-[calc(100%-2rem)] shrink-0 max-[1199px]:absolute max-[1199px]:inset-y-0 max-[1199px]:right-0 max-[1199px]:z-30 max-[1199px]:shadow-2xl"
+            className={`flex h-full w-[var(--ai-w)] max-w-[calc(100%-2rem)] shrink-0 ${book.format === 'pdf' ? 'absolute inset-y-0 right-0 z-30 shadow-2xl' : 'relative max-[1199px]:absolute max-[1199px]:inset-y-0 max-[1199px]:right-0 max-[1199px]:z-30 max-[1199px]:shadow-2xl'}`}
             style={{ '--ai-w': `${aiWidth}px` } as React.CSSProperties}
           >
             <div

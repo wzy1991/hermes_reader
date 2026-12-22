@@ -11,6 +11,7 @@ import { HIGHLIGHT_COLORS, type EngineProps, type ReaderHandle } from '../types'
 import { chapterIndexFor, decodeFlow, encodeOffset, encodeRange, flowChapters, searchFlow, segmentParagraph, type FlowDoc, type Mark } from './flowDoc'
 import { caretAt, offsetFromDom, rangeAtOffset } from './dom'
 import { loadFlowDoc } from './loadFlowDoc'
+import LoadingState from '@/components/LoadingState'
 
 const GAP = 64 // 栏距 px
 /** 滚动模式下位置上报的最小间隔（上报会让外壳重渲染） */
@@ -27,6 +28,8 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
   const scroll = prefs.readMode === 'scroll'
   const [doc, setDoc] = useState<FlowDoc | null>(null)
   const [loadMsg, setLoadMsg] = useState('正在打开…')
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [chapter, setChapter] = useState(0)
   const [page, setPage] = useState(0)
   const pageRef = useRef(0)
@@ -48,6 +51,9 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
   const article = useRef<HTMLElement>(null)
   /** 当前阅读位置（全文偏移）——重排时据此复位 */
   const cur = useRef(decodeFlow(props.initialPos)?.start ?? 0)
+  /** Layout-generated scroll events must not replace an explicit target before the user moves. */
+  const lockedOffset = useRef<number | null>(cur.current)
+  const releasePosition = () => { lockedOffset.current = null }
   /** 待跳转：数字 = 偏移；'last' = 本章最后一页（仅翻页模式） */
   const pending = useRef<number | 'last' | null>(cur.current)
   /** 滚动模式的画面锚点：视口顶部第一个段落的起始偏移及其相对视口顶部的位置 */
@@ -59,7 +65,9 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
   // ---- 加载 ----
   useEffect(() => {
     let alive = true
-    loadFlowDoc(bookId, format, filePath, (d, t) => alive && setLoadMsg(`重排中 ${d}/${t} 页`))
+    setLoadError(null)
+    setLoadMsg('正在打开…')
+    loadFlowDoc(bookId, format, filePath, (d, t) => alive && setLoadMsg(`正在重排 ${Math.round(d / t * 100)}%`))
       .then((d) => {
         if (!alive) return
         setChapter(chapterIndexFor(d, cur.current))
@@ -68,13 +76,13 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
       })
       .catch((e) => {
         if (!alive) return
-        setLoadMsg(`无法打开：${e instanceof Error ? e.message : e}`)
+        setLoadError(`无法打开：${e instanceof Error ? e.message : e}`)
         cb.current.onLoadError?.(e)
       })
     return () => {
       alive = false
     }
-  }, [bookId, format, filePath])
+  }, [bookId, format, filePath, loadAttempt])
 
   // ---- 尺寸 ----
   useEffect(() => {
@@ -232,6 +240,7 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
     const t = pending.current
     pending.current = null
     if (typeof t === 'number') {
+      lockedOffset.current = t
       const r = rangeAtOffset(a, t)
       if (t === 0) f.scrollTop = 0
       else if (r) {
@@ -255,9 +264,10 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
   useEffect(() => () => (cancelAnimationFrame(scrollRaf.current), clearTimeout(reportTimer.current)), [])
 
   const onScroll = () => {
-    if (!scroll || scrollRaf.current || pending.current !== null) return
+    if (!scroll || scrollRaf.current || pending.current !== null || lockedOffset.current !== null) return
     scrollRaf.current = requestAnimationFrame(() => {
       scrollRaf.current = 0
+      if (lockedOffset.current !== null) return
       const f = frame.current
       const v = visibleTop()
       if (!f || !doc || !v) return
@@ -280,7 +290,10 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
     })
   }
 
-  const scrollByPx = (dy: number) => frame.current?.scrollBy({ top: dy, behavior: 'smooth' })
+  const scrollByPx = (dy: number) => {
+    releasePosition()
+    frame.current?.scrollBy({ top: dy, behavior: 'smooth' })
+  }
   const screen = () => Math.max(lineH, (frame.current?.clientHeight ?? 0) - lineH * 2)
 
   /** 用户翻页（翻页模式） */
@@ -320,6 +333,7 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
       const offset = Math.max(0, Math.min(doc.text.length, d.start))
       const c = chapterIndexFor(doc, offset)
       pending.current = offset
+      lockedOffset.current = offset
       anchor.current = null
       setChapter(c)
       setRelayout((n) => n + 1)
@@ -330,6 +344,7 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
   useImperativeHandle(
     ref,
     () => ({
+      getPosition: () => encodeOffset(typeof pending.current === 'number' ? pending.current : scroll ? lockedOffset.current ?? visibleTop()?.o ?? cur.current : cur.current),
       goTo,
       next: () => (scroll ? scrollByPx(screen()) : turnTo(pageRef.current + 1)),
       prev: () => (scroll ? scrollByPx(-screen()) : turnTo(pageRef.current - 1)),
@@ -348,7 +363,7 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
       },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [goTo, turnTo, page, doc, scroll, lineH],
+    [goTo, turnTo, page, doc, scroll, lineH, visibleTop],
   )
 
   // ---- 高亮 + 搜索闪烁标记 ----
@@ -457,6 +472,7 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
 
   const onMouseUp = (e: React.MouseEvent) => {
     if (e.button !== 0) return
+    if ((e.target as HTMLElement).closest('button, input, select, a')) return
     const info = selectionInfo('select')
     if (info) return cb.current.onSelect(info)
     // 点击高亮
@@ -502,6 +518,10 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
         onMouseUp={onMouseUp}
         onContextMenu={onContextMenu}
         onWheel={onWheel}
+        onWheelCapture={(e) => { if (!e.ctrlKey && !e.metaKey) releasePosition() }}
+        onPointerDown={releasePosition}
+        onTouchStart={releasePosition}
+        onKeyDownCapture={(e) => { if (['Home', 'End', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', ' '].includes(e.key)) releasePosition() }}
         onScroll={onScroll}
       >
         {doc && paras ? (
@@ -525,7 +545,7 @@ const FlowReader = forwardRef<ReaderHandle, Props>(function FlowReader(props, re
             {scroll && hi === doc.chapters.length - 1 && <p className="pt-16 pb-8 text-center font-mono text-[11px] tracking-[0.3em] opacity-40">— 全书完 —</p>}
           </article>
         ) : (
-          <div className="grid h-full place-items-center font-mono text-xs tracking-[0.2em] uppercase opacity-70">{loadMsg}</div>
+          <div className="flex h-full items-center"><LoadingState label={loadMsg} error={loadError} onRetry={loadError ? () => setLoadAttempt((n) => n + 1) : undefined} /></div>
         )}
       </div>
       {doc && !scroll && (

@@ -105,7 +105,7 @@ function MoreMenu(p: Pick<Props, 'floating' | 'privateMode' | 'onGraph' | 'onPri
       className="flex w-full items-center justify-between gap-4 px-3 py-2 text-left text-xs text-ink transition hover:bg-muted"
     >
       <span>{label}</span>
-      {hint && <span className="font-mono text-[10px] text-ink-3">{hint}</span>}
+      {hint && <span className="font-mono text-xs text-ink-3">{hint}</span>}
     </button>
   )
 

@@ -10,7 +10,7 @@ import type { FlowDoc } from './flowDoc'
 import { buildTxtDoc } from './txtDoc'
 import { buildPdfDoc } from './pdfDoc'
 
-const CACHE_VERSION = 4
+const CACHE_VERSION = 5
 
 type Progress = (done: number, total: number) => void
 
@@ -23,16 +23,31 @@ export class ScannedPdfError extends Error {
 
 const cacheFile = (bookId: string, v = CACHE_VERSION) => `${bookId}.flow.v${v}.json`
 const cachePath = (bookId: string, v = CACHE_VERSION) => `library/${cacheFile(bookId, v)}`
-const isEmpty = (d: FlowDoc) => (!d.paras?.length || !d.text?.trim()) && !d.paras?.some((p) => p.image)
+const isEmpty = (d: FlowDoc) => !d.text?.trim()
 
 let memo: { bookId: string; doc: Promise<FlowDoc>; listeners: Set<Progress> } | null = null
 
 async function readCache(bookId: string): Promise<FlowDoc | null> {
-  try {
-    return JSON.parse(new TextDecoder().decode(await readFile(cachePath(bookId)))) as FlowDoc
-  } catch {
-    return null // 无缓存或缓存损坏
+  // Keep v4 text offsets intact: rebuilding would move existing highlights and citations.
+  for (const version of [CACHE_VERSION, 4]) {
+    try {
+      const cached = JSON.parse(new TextDecoder().decode(await readFile(cachePath(bookId, version)))) as FlowDoc
+      if (typeof cached.text === 'string' && Array.isArray(cached.paras) && Array.isArray(cached.chapters)) {
+        // v4 could join text across an empty page, leaving that page's start after its successor.
+        // Repair only the page map; text, annotation offsets and citations remain unchanged.
+        if (cached.pages?.length) {
+          let next = cached.text.length
+          for (let i = cached.pages.length - 1; i >= 0; i--) {
+            const offset = cached.pages[i]!
+            next = Number.isFinite(offset) ? Math.max(0, Math.min(next, offset)) : next
+            cached.pages[i] = next
+          }
+        }
+        return cached
+      }
+    } catch { /* Try the compatible cache before rebuilding. */ }
   }
+  return null
 }
 
 async function loadPdfDoc(bookId: string, filePath: string, onProgress: Progress): Promise<FlowDoc> {
@@ -44,7 +59,7 @@ async function loadPdfDoc(bookId: string, filePath: string, onProgress: Progress
   const doc = await buildPdfDoc(await readFile(filePath), onProgress)
   void writeFile(cacheFile(bookId), new TextEncoder().encode(JSON.stringify(doc))).then(async () => {
     for (let v = 1; v < CACHE_VERSION; v++) await removeFile(cachePath(bookId, v))
-  })
+  }).catch((e) => console.warn('保存 PDF 重排缓存失败', e))
   if (isEmpty(doc)) throw new ScannedPdfError()
   return doc
 }

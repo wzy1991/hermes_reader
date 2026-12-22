@@ -31,19 +31,23 @@ export interface FlowDoc {
   chapters: FlowChapter[]
   /** 仅 PDF：每页首字符在 text 中的偏移（下标 = 页码 - 1），用于原版页 ⇄ 重排位置互转 */
   pages?: number[]
+  /** Extraction is approximate; keep this alongside the cached text without changing its offsets. */
+  reflow?: { removedMarginalLines: number }
 }
 
 // ---------- 位置编码 ----------
 
 export const encodeOffset = (o: number) => `flow:${Math.max(0, Math.floor(o))}`
 export const encodeRange = (a: number, b: number) => `flow:${Math.floor(a)}-${Math.floor(b)}`
+/** PDF page identity disambiguates empty/image pages sharing the same text offset. */
+export const encodePdfOffset = (offset: number, page: number) => `${encodeOffset(offset)}@pdf:${Math.max(1, Math.floor(page))}`
 
 /** 解析 "flow:12" / "flow:12-40"，兼容模块1的 "txt:12" */
-export function decodeFlow(s: string | null | undefined): { start: number; end: number } | null {
-  const m = s?.match(/^(?:flow|txt):(\d+)(?:-(\d+))?$/)
+export function decodeFlow(s: string | null | undefined): { start: number; end: number; page?: number } | null {
+  const m = s?.match(/^(?:flow|txt):(\d+)(?:-(\d+))?(?:@pdf:([1-9]\d*))?$/)
   if (!m) return null
   const start = Number(m[1])
-  return { start, end: m[2] ? Number(m[2]) : start }
+  return { start, end: m[2] ? Number(m[2]) : start, ...(m[3] ? { page: Number(m[3]) } : {}) }
 }
 
 // ---------- 构建 ----------
@@ -99,9 +103,14 @@ export function chapterIndexFor(doc: FlowDoc, offset: number): number {
 }
 
 /** 偏移所在的 PDF 页码（从 1 开始）；没有页信息时返回 null */
-export function pdfPageAt(doc: FlowDoc, offset: number): number | null {
+export function pdfPageAt(doc: FlowDoc, offset: number, preferredPage?: number | null): number | null {
   const pages = doc.pages
   if (!pages?.length) return null
+  if (preferredPage && Number.isInteger(preferredPage) && preferredPage <= pages.length) {
+    const start = pages[preferredPage - 1]!
+    const end = pages[preferredPage] ?? doc.text.length
+    if (offset === start || (offset > start && offset < end)) return preferredPage
+  }
   let lo = 0
   let hi = pages.length - 1
   let ans = 0

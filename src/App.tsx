@@ -10,11 +10,19 @@ import { removeFile } from '@/storage/fileStore'
 import DropZone from '@/components/DropZone'
 import Bookshelf from '@/components/Bookshelf'
 import ErrorBoundary from '@/components/ErrorBoundary'
+import LoadingState from '@/components/LoadingState'
+import { useInterfacePrefs } from '@/reader/interfacePrefs'
 // 阅读器（含 epub.js / pdf.js / Cytoscape）按需加载，书架首屏更快
 const Reader = lazy(() => import('@/reader/Reader'))
 
 export default function App() {
+  const [interfacePrefs] = useInterfacePrefs()
+  useEffect(() => {
+    document.documentElement.style.fontSize = `${interfacePrefs.fontSize}px`
+  }, [interfacePrefs.fontSize])
   const [books, setBooks] = useState<BookRow[]>([])
+  const [loading, setLoading] = useState(true)
+  const refreshSeq = useRef(0)
   const [open, setOpen] = useState<{ book: BookRow; jumpTo?: string; initialAiTab?: 'summary' | 'translate' } | null>(null)
   const [importing, setImporting] = useState(false)
   const [importTotal, setImportTotal] = useState(0)
@@ -23,7 +31,19 @@ export default function App() {
   /** 本次会话选过的文件（按文件名），失败后可以重试 */
   const lastFiles = useRef(new Map<string, File>())
 
-  const refresh = useCallback(() => listBooks().then(setBooks).catch((e) => setError(String(e))), [])
+  const refresh = useCallback(async () => {
+    const seq = ++refreshSeq.current
+    setLoading(true)
+    setError(null)
+    try {
+      const rows = await listBooks()
+      if (seq === refreshSeq.current) setBooks(rows)
+    } catch (e) {
+      if (seq === refreshSeq.current) setError(String(e))
+    } finally {
+      if (seq === refreshSeq.current) setLoading(false)
+    }
+  }, [])
   // 启动时先做一次性迁移（旧的深色阅读默认改为日间），再加载书架
   useEffect(() => {
     void migrateNightThemeToDay()
@@ -90,10 +110,10 @@ export default function App() {
 
   return (
     <DropZone onFiles={onFiles}>
-      {error && <div className="bg-danger/10 px-4 py-2 text-sm text-danger">数据库初始化失败：{error}</div>}
+      {error && books.length > 0 && <div role="alert" className="bg-danger/10 px-4 py-2 text-sm text-danger">书架刷新失败：{error}<button className="ml-4 underline" onClick={() => void refresh()}>重试</button></div>}
       {open ? (
         <ErrorBoundary onReset={() => setOpen(null)}>
-          <Suspense fallback={<div className="grid h-full place-items-center text-sm text-ink-3">加载中…</div>}>
+          <Suspense fallback={<LoadingState label="正在准备阅读器…" />}>
             <Reader
               key={`${open.book.id}|${open.jumpTo ?? ''}|${open.initialAiTab ?? ''}`}
               book={open.book}
@@ -107,6 +127,8 @@ export default function App() {
             />
           </Suspense>
         </ErrorBoundary>
+      ) : books.length === 0 && (loading || error) ? (
+        <LoadingState shelf label="正在加载书架…" error={error ? `书架加载失败：${error}` : null} onRetry={error ? () => void refresh() : undefined} />
       ) : (
         <div className="h-full overflow-y-auto">
           <Bookshelf

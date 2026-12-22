@@ -10,7 +10,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import type { EngineProps, ReaderHandle, Relocation } from '../types'
 import FlowReader from '../flow/FlowReader'
 import PdfPageReader from './PdfPageReader'
-import { chapterIndexFor, decodeFlow, encodeOffset, encodeRange, flowChapters, pdfPageAt, pdfPageOffset, searchFlow, type FlowDoc } from '../flow/flowDoc'
+import { chapterIndexFor, decodeFlow, encodePdfOffset, encodeRange, flowChapters, pdfPageAt, pdfPageOffset, searchFlow, type FlowDoc } from '../flow/flowDoc'
 import { cachedPdfDoc, loadFlowDoc, ScannedPdfError } from '../flow/loadFlowDoc'
 
 type CacheState = 'probing' | 'ready' | 'scanned' | 'none'
@@ -29,9 +29,14 @@ const PdfReader = forwardRef<ReaderHandle, EngineProps>(function PdfReader(props
   const [busy, setBusy] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [flowDoc, setFlowDoc] = useState<FlowDoc | null>(null)
+  const [returnPage, setReturnPage] = useState<number | null>(null)
+  const [sourcePage, setSourcePage] = useState<number | null>(pageOf(props.initialPos) ?? decodeFlow(props.initialPos)?.page ?? null)
 
   const doc = useRef<FlowDoc | null>(null)
   const lastPos = useRef(props.initialPos)
+  const pageHint = useRef(pageOf(props.initialPos) ?? decodeFlow(props.initialPos)?.page ?? null)
+  const lastProgress = useRef(props.initialProgress ?? 0)
+  const pendingDoc = useRef<Promise<FlowDoc> | null>(null)
   const navSeq = useRef(0)
   const modeRef = useRef(mode)
   modeRef.current = mode
@@ -56,9 +61,12 @@ const PdfReader = forwardRef<ReaderHandle, EngineProps>(function PdfReader(props
   /** 取重排文本：没有就整本重排（显示进度）；扫描版抛 ScannedPdfError */
   const ensureDoc = useCallback(async (): Promise<FlowDoc> => {
     if (doc.current) return doc.current
+    if (pendingDoc.current) return pendingDoc.current
     if (alive.current) setBusy('重排中…')
+    const work = loadFlowDoc(bookId, 'pdf', filePath, (n, t) => alive.current && setBusy(`正在重排 ${Math.round(n / t * 100)}%`))
+    pendingDoc.current = work
     try {
-      const d = await loadFlowDoc(bookId, 'pdf', filePath, (n, t) => alive.current && setBusy(`重排中 ${n}/${t} 页`))
+      const d = await work
       doc.current = d
       if (alive.current) (setFlowDoc(d), setCache('ready'))
       return d
@@ -66,24 +74,39 @@ const PdfReader = forwardRef<ReaderHandle, EngineProps>(function PdfReader(props
       if (e instanceof ScannedPdfError && alive.current) setCache('scanned')
       throw e
     } finally {
+      pendingDoc.current = null
       if (alive.current) setBusy(null)
     }
   }, [bookId, filePath])
 
   // 读取已有重排缓存；没有则后台重排（原版页的文字层标注依赖它）
   useEffect(() => {
+    let current = true
     void cachedPdfDoc(bookId).then((r) => {
-      if (!alive.current) return
+      if (!current || !alive.current) return
       if (r.state === 'ready') (doc.current = r.doc), setFlowDoc(r.doc)
       setCache(r.state)
       if (r.state === 'none') void ensureDoc().catch(() => {})
-    })
+    }).catch(() => { if (current && alive.current) setCache('none') })
+    return () => { current = false }
   }, [bookId, ensureDoc])
 
-  const onRelocate = useCallback((r: Relocation) => {
-    lastPos.current = r.pos
+  const onRelocate = useCallback((r: Relocation, source: 'page' | 'flow') => {
+    if (!alive.current || source !== modeRef.current) return
     const d = doc.current
-    const p = pageOf(r.pos)
+    const f = decodeFlow(r.pos)
+    const p = pageOf(r.pos) ?? (d && f ? pdfPageAt(d, f.start, f.page ?? pageHint.current) : pageHint.current)
+    if (p) {
+      pageHint.current = p
+      setSourcePage(p)
+    }
+    if (f) {
+      // The shelf and both modes use physical-page progress, including image-only pages.
+      r = { ...r, pos: p ? encodePdfOffset(f.start, p) : r.pos,
+        progress: d?.pages?.length && p ? (d.pages.length > 1 ? (p - 1) / (d.pages.length - 1) : 0) : lastProgress.current }
+    }
+    lastPos.current = r.pos
+    lastProgress.current = r.progress
     // 原版目录就绪后保留它的章节名；后台重排的自动分节不能覆盖原始目录。
     if (d && p && !r.chapterTarget) {
       const o = pdfPageOffset(d, p)
@@ -96,31 +119,51 @@ const PdfReader = forwardRef<ReaderHandle, EngineProps>(function PdfReader(props
     const seq = ++navSeq.current
     try {
       const d = await ensureDoc()
-      const p = pageOf(lastPos.current)
+      if (!alive.current || seq !== navSeq.current || modeRef.current !== 'page') return
+      const p = pageOf(pageReaderRef.current?.getPosition?.() ?? lastPos.current) ?? pageHint.current
       const o = p ? pdfPageOffset(d, p) : null
-      if (!alive.current || seq !== navSeq.current) return
-      setStartPos(o != null ? encodeOffset(o) : decodeFlow(lastPos.current) ? lastPos.current : null)
+      if (!p || o == null) { showNotice('此页暂时无法可靠定位到重排正文，已保留原版位置'); return }
+      setReturnPage(p)
+      pageHint.current = p
+      setSourcePage(p)
+      const target = encodePdfOffset(o, p)
+      lastPos.current = target
+      setStartPos(target)
+      modeRef.current = 'flow'
       setMode('flow')
     } catch (e) {
-      if (alive.current) showNotice(e instanceof ScannedPdfError ? e.message : `重排失败：${e instanceof Error ? e.message : e}`)
+      if (alive.current && seq === navSeq.current) showNotice(e instanceof ScannedPdfError ? e.message : `重排失败：${e instanceof Error ? e.message : e}`)
     }
   }, [ensureDoc, showNotice])
 
-  const toPage = useCallback(() => {
+  const toPage = useCallback((restorePage?: number) => {
     navSeq.current++
     const d = doc.current
-    const f = decodeFlow(lastPos.current)
-    const p = d && f ? pdfPageAt(d, f.start) : pageOf(lastPos.current)
-    setStartPos(p ? `pdf:${p}` : null)
+    const f = decodeFlow(flowReaderRef.current?.getPosition?.() ?? lastPos.current)
+    const p = restorePage ?? (d && f ? pdfPageAt(d, f.start, pageHint.current ?? f.page) : pageOf(lastPos.current) ?? pageHint.current)
+    if (!p) { showNotice('尚未取得可靠的原版页码，请稍候再切换'); return }
+    const target = `pdf:${p}`
+    pageHint.current = p
+    setSourcePage(p)
+    lastPos.current = target
+    setStartPos(target)
+    if (modeRef.current === 'page') pageReaderRef.current?.goTo(target)
+    modeRef.current = 'page'
     setMode('page')
-  }, [])
+  }, [showNotice])
 
   const onLoadError = useCallback(
     (e: unknown) => {
       if (!(e instanceof ScannedPdfError)) return
       setCache('scanned')
       showNotice(e.message)
-      toPage()
+      if (pageHint.current) toPage(pageHint.current)
+      else {
+        // Legacy image-only flow positions had no unique page offset; retain the saved progress.
+        setStartPos(null)
+        modeRef.current = 'page'
+        setMode('page')
+      }
     },
     [showNotice, toPage],
   )
@@ -130,14 +173,21 @@ const PdfReader = forwardRef<ReaderHandle, EngineProps>(function PdfReader(props
     () => {
       const active = () => (mode === 'flow' ? flowReaderRef.current : pageReaderRef.current)
       return {
+        getPosition: () => lastPos.current,
         goTo(target: string) {
           const seq = ++navSeq.current
           const page = pageOf(target)
           const flow = decodeFlow(target)
           if (mode === 'flow') {
-            if (flow) return flowReaderRef.current?.goTo(target)
+            if (flow) {
+              if (flow.page) pageHint.current = flow.page
+              return flowReaderRef.current?.goTo(target)
+            }
             const o = page && doc.current ? pdfPageOffset(doc.current, page) : null
-            if (o != null) flowReaderRef.current?.goTo(encodeOffset(o))
+            if (o != null && page) {
+              pageHint.current = page
+              flowReaderRef.current?.goTo(encodePdfOffset(o, page))
+            }
             return
           }
           if (!flow) return pageReaderRef.current?.goTo(target)
@@ -145,23 +195,18 @@ const PdfReader = forwardRef<ReaderHandle, EngineProps>(function PdfReader(props
           void ensureDoc()
             .then((d) => {
               if (!alive.current || seq !== navSeq.current || modeRef.current !== 'page') return
-              const p = pdfPageAt(d, flow.start)
+              const p = pdfPageAt(d, flow.start, flow.page)
               if (p) pageReaderRef.current?.goTo(`pdf:${p}`)
             })
-            .catch(() => {})
+            .catch((e) => { if (alive.current && seq === navSeq.current) showNotice(`定位失败：${e instanceof Error ? e.message : e}`) })
         },
         next: () => { navSeq.current++; active()?.next() },
         prev: () => { navSeq.current++; active()?.prev() },
         scrollLines: (dir) => { navSeq.current++; active()?.scrollLines(dir) },
         clearSelection: () => active()?.clearSelection(),
         async search(q, signal) {
-          if (mode === 'flow') return flowReaderRef.current?.search(q, signal) ?? []
-          let d: FlowDoc
-          try {
-            d = await ensureDoc()
-          } catch {
-            return [] // 扫描版无文字可搜
-          }
+          const d = await ensureDoc()
+          if (signal.aborted) throw new DOMException('aborted', 'AbortError')
           return searchFlow(d, q).map((h) => ({ target: encodeRange(h.start, h.end), chapter: d.chapters[h.chapter]?.title ?? '', excerpt: h.excerpt }))
         },
         async extractChapters(signal) {
@@ -177,36 +222,44 @@ const PdfReader = forwardRef<ReaderHandle, EngineProps>(function PdfReader(props
         },
       }
     },
-    [mode, ensureDoc],
+    [mode, ensureDoc, showNotice],
   )
 
-  const engineProps = { ...props, initialPos: startPos, onRelocate }
+  const engineProps = { ...props, initialPos: startPos, initialProgress: lastProgress.current }
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {/* 扫描版不提供重排入口；未知（尚未重排过）时也允许尝试 */}
-      {(cache === 'ready' || cache === 'none') && (
-        <div className="absolute top-3 right-4 z-20">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line bg-surface px-4 py-2 text-xs text-ink-2">
+        {(cache === 'ready' || cache === 'none' || mode === 'flow') && (
           <button
             onClick={() => (mode === 'page' ? void toFlow() : toPage())}
-            disabled={!!busy}
+            disabled={mode === 'page' && !!busy}
             title={mode === 'page' ? '切换到流式重排' : '切换到原版页面'}
             className="flex items-center gap-1.5 rounded-lg border border-line bg-canvas/80 px-2.5 py-1 text-xs text-ink-2 backdrop-blur transition hover:border-accent/60 hover:text-ink disabled:opacity-60"
           >
-            <span className="font-mono text-[10px] text-accent">{mode === 'page' ? '原版' : '重排'}</span>
+            <span className="font-mono text-xs text-accent">{mode === 'page' ? '原版' : '重排'}</span>
             <span>⇄</span>
-            <span>{busy ?? (mode === 'page' ? '重排模式' : '原版页面')}</span>
+            <span>{mode === 'page' && busy ? busy : mode === 'page' ? '重排模式' : '原版页面'}</span>
           </button>
-        </div>
-      )}
+        )}
+        {sourcePage && <span>原版第 {sourcePage} 页</span>}
+        {returnPage && <button className="text-accent underline" onClick={() => toPage(returnPage)}>返回切换前第 {returnPage} 页</button>}
+        {cache === 'scanned' && <span>扫描版 · 使用原版阅读，保留页码与版式</span>}
+        {cache === 'probing' && <span role="status">正在检查重排文本…</span>}
+      </div>
+      {mode === 'flow' && <div role="note" className="shrink-0 border-b border-line bg-amber-soft px-4 py-2 text-xs leading-relaxed text-ink-2">
+        文本重排为简化版：示例框、多栏、表格及页眉页脚可能无法完整还原，请对照原版页面。
+        {!!flowDoc?.reflow?.removedMarginalLines && ` 已过滤 ${flowDoc.reflow.removedMarginalLines} 行重复页眉页脚。`}
+      </div>}
       {notice && (
-        <div className="absolute top-14 left-1/2 z-20 -translate-x-1/2 glass px-4 py-2 text-xs text-ink">{notice}</div>
+        <div role="status" className="absolute top-14 left-1/2 z-20 -translate-x-1/2 glass px-4 py-2 text-xs text-ink">{notice}</div>
       )}
 
       {mode === 'flow' ? (
-        <FlowReader ref={flowReaderRef} format="pdf" {...engineProps} onLoadError={onLoadError} />
+        <FlowReader ref={flowReaderRef} format="pdf" {...engineProps} onRelocate={(r) => onRelocate(r, 'flow')} onLoadError={onLoadError} />
       ) : (
-        <PdfPageReader ref={pageReaderRef} isScanned={cache === 'scanned'} flowDoc={flowDoc} {...engineProps} />
+        <PdfPageReader ref={pageReaderRef} isScanned={cache === 'scanned'} flowDoc={flowDoc} {...engineProps} onRelocate={(r) => onRelocate(r, 'page')} />
       )}
     </div>
   )

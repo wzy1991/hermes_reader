@@ -1,6 +1,6 @@
 [package]
 name = "zhiyue-reader"
-version = "0.1.0"
+version = "0.1.1"
 description = "个人 EPUB/PDF/TXT 阅读器"
 edition = "2021"
 
